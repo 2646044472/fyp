@@ -5,6 +5,24 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/capabilities": {
+      "get": {
+        "summary": "Capabilities",
+        "operationId": "capabilities_api_capabilities_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/register": {
       "post": {
         "summary": "Register",
@@ -315,6 +333,28 @@
                   },
                   "type": "array",
                   "title": "Response Transactions Api Wallet Transactions Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/wallet/activity": {
+      "get": {
+        "summary": "Wallet Activity",
+        "operationId": "wallet_activity_api_wallet_activity_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WalletActivityEntry"
+                  },
+                  "type": "array",
+                  "title": "Response Wallet Activity Api Wallet Activity Get"
                 }
               }
             }
@@ -1030,7 +1070,48 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/enrollments/{uid}/cancel": {
+      "post": {
+        "summary": "Cancel Capture",
+        "operationId": "cancel_capture_api_merchant_enrollments__uid__cancel_post",
+        "parameters": [
+          {
+            "name": "uid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Uid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentStatus"
+                }
               }
             }
           },
@@ -1050,6 +1131,49 @@
   },
   "components": {
     "schemas": {
+      "Capabilities": {
+        "properties": {
+          "product_mode": {
+            "type": "string",
+            "const": "pilot",
+            "title": "Product Mode",
+            "default": "pilot"
+          },
+          "funds_mode": {
+            "type": "string",
+            "const": "simulated",
+            "title": "Funds Mode",
+            "default": "simulated"
+          },
+          "currency": {
+            "type": "string",
+            "const": "MOP",
+            "title": "Currency",
+            "default": "MOP"
+          },
+          "authorization": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "fpn"
+            ],
+            "title": "Authorization"
+          },
+          "initial_credit": {
+            "type": "integer",
+            "title": "Initial Credit",
+            "default": 50000
+          },
+          "demo_topup": {
+            "$ref": "#/components/schemas/DemoTopupCapability"
+          }
+        },
+        "type": "object",
+        "required": [
+          "authorization"
+        ],
+        "title": "Capabilities"
+      },
       "Credentials": {
         "properties": {
           "email": {
@@ -1072,6 +1196,22 @@
           "password"
         ],
         "title": "Credentials"
+      },
+      "DemoTopupCapability": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "amount": {
+            "type": "integer",
+            "title": "Amount",
+            "default": 10000
+          }
+        },
+        "type": "object",
+        "title": "DemoTopupCapability"
       },
       "EnrollmentInput": {
         "properties": {
@@ -1118,6 +1258,30 @@
           "capture_consent"
         ],
         "title": "EnrollmentStart"
+      },
+      "EnrollmentStatus": {
+        "properties": {
+          "enrolled": {
+            "type": "boolean",
+            "title": "Enrolled"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "enrolled",
+              "expired",
+              "cancelled"
+            ],
+            "title": "State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enrolled",
+          "state"
+        ],
+        "title": "EnrollmentStatus"
       },
       "HTTPValidationError": {
         "properties": {
@@ -1709,6 +1873,61 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WalletActivityEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "opening_credit",
+              "demo_topup",
+              "purchase",
+              "adjustment"
+            ],
+            "title": "Kind"
+          },
+          "amount": {
+            "type": "integer",
+            "title": "Amount"
+          },
+          "currency": {
+            "type": "string",
+            "const": "MOP",
+            "title": "Currency",
+            "default": "MOP"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "amount",
+          "reference",
+          "created_at"
+        ],
+        "title": "WalletActivityEntry"
       },
       "WalletView": {
         "properties": {

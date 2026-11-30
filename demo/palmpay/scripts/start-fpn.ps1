@@ -19,6 +19,8 @@ if (-not $env:PALMPAY_OPERATOR_KEY) {
 }
 if (-not $env:PALMPAY_OPERATOR_KEY) { throw 'An operator key is required.' }
 $env:PALMPAY_AUTH_PROVIDER = 'fpn'
+$env:PALMPAY_DEMO = '0'
+$env:PALMPAY_FUNDS_MODE = 'simulated'
 $env:PALMPAY_FPN_URL = 'http://127.0.0.1:8080'
 $env:PALMPAY_FPN_THRESHOLD = $Threshold.ToString([Globalization.CultureInfo]::InvariantCulture)
 & .\.venv\Scripts\python.exe -m alembic upgrade head

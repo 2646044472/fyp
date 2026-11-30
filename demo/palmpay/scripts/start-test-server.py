@@ -4,8 +4,10 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
+os.chdir(root)
 os.environ["PALMPAY_DATABASE_URL"] = "sqlite:///test-results/e2e.db"
 os.environ["PALMPAY_DEMO"] = "1"
+os.environ["PALMPAY_FUNDS_MODE"] = "simulated"
 os.environ["PALMPAY_AUTH_PROVIDER"] = "mock"
 os.environ["PALMPAY_OPERATOR_KEY"] = "playwright-operator"
 

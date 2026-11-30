@@ -26,7 +26,7 @@ def test_counter_capture_binds_saved_template_and_scopes_requests(setup, monkeyp
         import json
         requests.append(request.url.path)
         if request.url.path == '/enroll':
-            return httpx.Response(200, text="<html><head></head><body><script>const enroll='/api/demo/enroll/';</script></body></html>")
+            return httpx.Response(200, text="<html><head></head><body><form id=\"form\"><label>Capture hand<select name=\"hand\"></select></label></form><script>const enroll='/api/demo/enroll/';</script></body></html>")
         if request.url.path == '/api/demo/enroll/start':
             saved.update(json.loads(request.content))
             return httpx.Response(200, json={"status":"CAPTURING"})
@@ -50,6 +50,8 @@ def test_counter_capture_binds_saved_template_and_scopes_requests(setup, monkeyp
     assert operator.post(base+'/station/api/library/delete', json={}).status_code == 404
     page = operator.get(base+'/station/')
     assert base+'/station/api/demo/enroll/' in page.text
+    assert '#form label:has(select[name=\"hand\"]){display:none!important}' in page.text
+    assert 'Capture hand: Left hand. Assigned at the counter.' in page.text
     response = operator.post(base+'/station/api/demo/enroll/start', json={"token":"client-token", "user_id":"wrong", "hand":"right"})
     assert response.status_code == 200
     assert saved['user_id'].startswith('pp_') and saved['hand'] == 'left'

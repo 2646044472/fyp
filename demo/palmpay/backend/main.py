@@ -14,9 +14,9 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -27,6 +27,8 @@ from .db import Session
 from .models import (AuditEvent, Authorization, LedgerEntry, LoginSession, Order, OrderItem,
                      PalmEnrollment, PaymentIntent, Product, User, Wallet)
 from .seed import seed
+from .settings import PilotSettings
+from .security import CREDENTIAL_ROUTES, LoginLimiter, trusted_origin
 
 def new_id():
     return uuid4().hex
@@ -52,6 +54,7 @@ def write():
 
 @asynccontextmanager
 async def lifespan(_):
+    login_limiter.clear()
     seed()
     try:
         yield
@@ -60,6 +63,35 @@ async def lifespan(_):
             provider.client.close()
 
 app = FastAPI(title="PalmPay", lifespan=lifespan)
+pilot_settings = PilotSettings.from_env()
+login_limiter = LoginLimiter()
+
+
+@app.middleware('http')
+async def pilot_security(request: Request, call_next):
+    path = request.url.path
+    response = None
+    if path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+        origin = request.headers.get('origin')
+        fetch_site = request.headers.get('sec-fetch-site')
+        if (origin and not trusted_origin(origin, request.url.scheme, request.headers.get('host', ''), pilot_settings.public_origin)
+                or not origin and fetch_site in {'cross-site', 'same-site'}):
+            response = JSONResponse({'detail':'This action must be sent from the PalmPay application.'}, status_code=403)
+        elif request.method == 'POST' and path.rstrip('/') in CREDENTIAL_ROUTES:
+            retry_after = login_limiter.consume(request.client.host if request.client else 'unknown', path.rstrip('/'))
+            if retry_after:
+                response = JSONResponse({'detail':f'Too many sign-in attempts. Try again in {retry_after} seconds.'},
+                                        status_code=429, headers={'Retry-After':str(retry_after)})
+    if response is None:
+        response = await call_next(request)
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'same-origin'
+    response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+    response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+    if path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store'
+    return response
+
 def configured_provider():
     mode = os.getenv("PALMPAY_AUTH_PROVIDER", "mock")
     if mode == "mock":
@@ -137,6 +169,39 @@ class PaymentView(BaseModel):
     reference: str | None
     paid_at: str | None
     items: list[Line]
+
+class WalletActivityEntry(BaseModel):
+    id: str
+    kind: Literal['opening_credit', 'demo_topup', 'purchase', 'adjustment']
+    amount: int
+    currency: Literal['MOP'] = 'MOP'
+    reference: str
+    created_at: str
+    payment: PaymentView | None = None
+
+    @model_validator(mode='after')
+    def validate_payment(self):
+        if self.kind == 'purchase':
+            if self.payment is None or self.amount != -self.payment.amount:
+                raise ValueError('A purchase activity must include its matching receipt and debit.')
+        elif self.payment is not None:
+            raise ValueError('Only a purchase activity can contain a payment receipt.')
+        return self
+
+
+class DemoTopupCapability(BaseModel):
+    enabled: bool = True
+    amount: int = 10000
+
+
+class Capabilities(BaseModel):
+    product_mode: Literal['pilot'] = 'pilot'
+    funds_mode: Literal['simulated'] = 'simulated'
+    currency: Literal['MOP'] = 'MOP'
+    authorization: Literal['mock', 'fpn']
+    initial_credit: int = 50000
+    demo_topup: DemoTopupCapability = Field(default_factory=DemoTopupCapability)
+
 
 class OrderView(BaseModel):
     id: str
@@ -251,6 +316,11 @@ def latest(db, order_id):
 def demo_enabled():
     require(DEMO and isinstance(provider, MockAuthorizationProvider), 404, "Demo authorization is unavailable.")
 
+@app.get('/api/capabilities', response_model=Capabilities)
+def capabilities():
+    return Capabilities(authorization='fpn' if isinstance(provider, StationProvider) else 'mock')
+
+
 @app.post("/api/auth/register", status_code=201)
 def register(data: Registration, response: Response):
     require(data.name.strip(), 422, "Enter your name.")
@@ -295,7 +365,8 @@ def wallet_qr(url: str, request: Request, _: str = Depends(merchant)):
     parsed = urlsplit(url)
     require(parsed.scheme in ("http", "https") and parsed.path == "/wallet"
             and not parsed.query and not parsed.fragment
-            and parsed.netloc in (request.headers.get("host"), request.headers.get("x-forwarded-host")),
+            and parsed.netloc in {request.headers.get("host"),
+                                  urlsplit(pilot_settings.public_origin).netloc if pilot_settings.public_origin else None},
             422, "Invalid wallet URL.")
     image = BytesIO()
     qrcode.make(url).save(image, format="PNG")
@@ -328,6 +399,9 @@ def wallet_view(uid: str = Depends(customer)):
 
 @app.patch("/api/wallet/preferences")
 def preferences(data: Preferences, uid: str = Depends(customer)):
+    if not data.consent:
+        from .pc_enrollment import cancel_capture
+        cancel_capture(uid)
     with write() as db:
         user = db.get(User, uid)
         user.locale, user.consent = data.locale, data.consent
@@ -351,6 +425,29 @@ def transactions(uid: str = Depends(customer)):
         return [payment_view(db, intent) for intent in db.scalars(select(PaymentIntent)
                 .where(PaymentIntent.user_id == uid, PaymentIntent.status == "paid")
                 .order_by(PaymentIntent.paid_at.desc()))]
+
+@app.get('/api/wallet/activity', response_model=list[WalletActivityEntry])
+def wallet_activity(uid: str = Depends(customer)):
+    with Session() as db:
+        payments = {intent.reference: intent for intent in db.scalars(select(PaymentIntent)
+                    .where(PaymentIntent.user_id == uid, PaymentIntent.status == 'paid'))}
+        result = []
+        for entry in db.scalars(select(LedgerEntry).where(LedgerEntry.wallet_id == uid)
+                                .order_by(LedgerEntry.id.desc())):
+            payment = payments.get(entry.reference)
+            if payment:
+                kind = 'purchase'
+            elif entry.reference == 'WELCOME':
+                kind = 'opening_credit'
+            elif entry.reference.startswith('TOPUP-'):
+                kind = 'demo_topup'
+            else:
+                kind = 'adjustment'
+            result.append(WalletActivityEntry(id=f'ledger:{entry.id}', kind=kind, amount=entry.amount,
+                          reference=entry.reference, created_at=entry.created_at,
+                          payment=payment_view(db, payment) if payment else None))
+        return result
+
 
 def active_enrollment(palm, station):
     return palm and palm.identity and palm.identity.startswith("pp_") == station
@@ -417,7 +514,7 @@ def station_status(_: str = Depends(merchant)):
         ready = health.get("camera_ready") is True
         opened = health.get("camera_open") is True
         return StationStatus(connected=True, camera_open=opened, camera_ready=ready,
-                             message="Camera ready" if ready else "Camera starting" if opened else "Station connected · camera on standby")
+                             message="Camera ready" if ready else "Camera starting" if opened else "Station connected 路 camera on standby")
     except StationUnavailable as error:
         return StationStatus(connected=False, message=str(error))
 
@@ -630,8 +727,8 @@ async def events(socket: WebSocket):
     role = socket.query_params.get("role")
     origin = socket.headers.get("origin")
     host = socket.headers.get("host")
-    forwarded = socket.headers.get("x-forwarded-host", host)
-    if role not in COOKIES or origin not in {f"{scheme}://{name}" for scheme in ("http", "https") for name in (host, forwarded)}:
+    scheme = 'https' if socket.url.scheme == 'wss' else 'http'
+    if role not in COOKIES or not origin or not trusted_origin(origin, scheme, host or '', pilot_settings.public_origin):
         await socket.close(code=1008)
         return
     token = socket.cookies.get(COOKIES[role])
@@ -655,6 +752,9 @@ async def events(socket: WebSocket):
                 pass
     except WebSocketDisconnect:
         pass
+
+from .operations import mount_operations
+mount_operations(app, lambda: Session(), configured=lambda: bool(OPERATOR_KEY))
 
 from .pc_enrollment import router as enrollment_router
 app.include_router(enrollment_router)

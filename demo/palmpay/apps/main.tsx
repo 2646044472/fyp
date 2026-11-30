@@ -17,8 +17,8 @@ const Merchant = lazy(() => import('./merchant/src/Merchant'))
 
 const queries = new QueryClient({ defaultOptions: { queries: { retry: (count, error) => !(error instanceof ApiError && error.status < 500) && count < 2 } } })
 function Landing() {
-  return <main className="landing"><Brand/><div className="landing-heading"><h1>Your palm is<br/>your wallet<span>.</span></h1><p>Try a contactless café checkout with simulated funds and palm authorization.</p></div>
-    <div className="portals"><Link to="/wallet"><WalletIcon/><b>Palm Wallet</b><ArrowUpRight/></Link><Link to="/merchant"><Coffee/><b>Palm Merchant</b><ArrowUpRight/></Link></div></main>
+  return <main className="landing pilot-landing"><div className="row"><Brand/><span className="pilot-badge">Closed pilot</span></div><div className="landing-heading"><p className="eyebrow">CKLC COFFEE · PALMPAY</p><h1>A smoother stop<br/>at the café<span>.</span></h1><p>Register and pay at the counter. Check your balance and keep every receipt on your phone.</p></div>
+    <div className="portals"><Link to="/wallet"><span className="portal-icon"><WalletIcon/></span><span><b>Palm Wallet</b><small>Balance, demo funds and receipts</small></span><ArrowUpRight/></Link><Link to="/merchant"><span className="portal-icon"><Coffee/></span><span><b>Palm Merchant</b><small>Customer enrollment and counter checkout</small></span><ArrowUpRight/></Link></div><p className="landing-note">This closed pilot uses simulated funds. No real money is charged.</p></main>
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><QueryClientProvider client={queries}><BrowserRouter><Suspense fallback={<main className="welcome"><Brand/><p role="status">Opening PalmPay…</p></main>}><Routes>
   <Route path="/wallet/*" element={<Wallet/>}/><Route path="/merchant/*" element={<Merchant/>}/><Route path="*" element={<Landing/>}/>

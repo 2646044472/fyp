@@ -2,9 +2,19 @@
 
 The FYP payment demo lives in `demo/palmpay/`. Run all commands below from this directory, not from the FYP root. The Pi recognition station remains in [`../../code/rasp/`](../../code/rasp/README.md).
 
-See [repository integration and local data](docs/repository-integration.md) and the [offline pipeline presentation](docs/palmpay-pipeline.html).
+Start with [palm capture pipeline integration](docs/fpn-station.md) and the [pilot operator guide](docs/pilot-operator-guide.md). Use the [database recovery guide](docs/pilot-recovery.md) for ledger checks, verified backups, and restore drills. The [local capture-pipeline verification](docs/pilot-verification.md) records the actual browser and HTTP results. The [delivery record](docs/pilot-delivery.md) states the selected scope and verification gates.
 
-Palm Wallet is a mobile-first PWA. Palm Merchant is a café POS for CKLC Coffee. Both use the same FastAPI service and SQLite ledger. All balances and purchases are simulated. Use either the simulated provider or the local FPN + C E10 station for authorization.
+The [repository integration notes](docs/repository-integration.md) and [offline pipeline presentation](docs/palmpay-pipeline.html) describe the original demo integration. The presentation preserves the earlier interface screenshots.
+
+Palm Wallet is a mobile-first PWA. Palm Merchant is a caf茅 POS for CKLC Coffee. Both use the same FastAPI service and SQLite ledger. All balances and purchases are simulated. Use either the simulated provider or the local FPN + C E10 station for authorization.
+
+## Closed-pilot scope
+
+This release targets one shop or campus counter with simulated MOP funds. The PC owns registration, palm enrollment, and payment. The phone owns balance, demo funding, and complete ledger activity. Opening funds and top-ups appear alongside purchase receipts. Real payment-provider funding is not configured.
+
+The API separates funds mode from recognition mode. `PALMPAY_FUNDS_MODE` accepts only `simulated`. Both mock and Pi recognition authorize simulated purchases. No configuration switch turns this pilot into a live-money wallet.
+
+`GET /api/health` checks HTTP liveness. `GET /api/ready` checks the operator key and database readiness. `GET /api/capabilities` reports the pilot's funds and recognition modes. API responses use `no-store`. Browser mutations require the application's origin. Credential routes allow eight attempts per minute per direct client address and route in the single-process service. A proxy shares that address limit unless its deployment changes are reviewed separately.
 
 ## Run the demo
 
@@ -22,7 +32,7 @@ $env:PALMPAY_OPERATOR_KEY = 'replace-with-your-own-demo-key'
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open [Palm Merchant](http://localhost:8000/merchant) and sign in with your operator key. For a physical-phone demo, open the POS using the host computer’s LAN address and allow inbound traffic on port 8000 on the local network. Keep both devices on the same network.
+Open [Palm Merchant](http://localhost:8000/merchant) and sign in with your operator key. For a physical-phone demo, open the POS using the host computer鈥檚 LAN address and allow inbound traffic on port 8000 on the local network. Keep both devices on the same network.
 
 1. On the PC, open **Enroll customer** and choose **Create customer wallet** or **Existing wallet**.
 2. Enter the customer's credentials, choose a hand and review capture consent.
@@ -34,9 +44,9 @@ Open [Palm Merchant](http://localhost:8000/merchant) and sign in with your opera
 8. Refresh both applications. Repeating the approval must preserve the original balance and receipt.
 9. Add MOP 100.00 from Wallet to test the demo top-up.
 
-For installability on a separate phone, serve the built app from a trusted HTTPS origin. Under HTTPS, set `PALMPAY_SECURE_COOKIES=1` and configure the reverse proxy to preserve the public Host and forward WebSocket upgrades. Localhost can use HTTP. Plain LAN HTTP supports the browser demo without service-worker installation.
+For installability on a separate phone, serve the built app from a trusted HTTPS origin. For a reverse proxy, set `PALMPAY_PUBLIC_ORIGIN` to its exact public origin. Under HTTPS, set `PALMPAY_SECURE_COOKIES=1` and configure the reverse proxy to preserve the public Host and forward WebSocket upgrades. Localhost can use HTTP. Plain LAN HTTP supports the browser demo without service-worker installation.
 
-During frontend development, run `pnpm dev` with FastAPI running at `127.0.0.1:8000`. Vite proxies the API and WebSocket and serves both app routes. Alternatively set the two demo variables and run `docker compose -p palmpay up --build` from this directory. The explicit project name keeps the `palmpay_palm-data` volume identity stable.
+During frontend development, run `pnpm dev` with FastAPI running at `127.0.0.1:8000`. Vite proxies the API and WebSocket and serves both app routes. Alternatively set the two demo variables and run `docker compose -p palmpay up --build` from this directory. The explicit project name keeps the `palmpay_palm-data` volume identity stable. The container binds to host loopback by default. Set `PALMPAY_BIND_ADDRESS` deliberately for a trusted LAN. It runs the simulated-recognition pilot as a non-root user with a read-only application filesystem. A volume created by an older root container may need an authorized ownership migration before reuse. Do not remove the volume to work around a permissions error.
 
 For camera-backed authorization, follow the [FPN + C E10 station integration guide](docs/fpn-station.md).
 
@@ -52,7 +62,7 @@ pnpm exec playwright install chromium
 pnpm e2e
 ```
 
-Playwright starts a dedicated server and a separate database under `test-results`. The test opens independent Chromium wallet and register contexts, verifies matching receipts, retries an authorization, and checks recovery after network loss. It also captures the mobile, tablet, and desktop views in `docs/screenshots`.
+Playwright starts a dedicated server and a separate database under `test-results`. The test opens independent Chromium wallet and register contexts, verifies matching receipts, retries an authorization, and checks recovery after network loss. It saves synthetic mobile, tablet, and desktop evidence under ignored `test-results/`. The documentation images are curated separately.
 
 ## Architecture and API
 

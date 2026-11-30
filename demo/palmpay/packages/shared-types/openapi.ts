@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Capabilities */
+        get: operations["capabilities_api_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/register": {
         parameters: {
             query?: never;
@@ -150,6 +167,23 @@ export interface paths {
         };
         /** Transactions */
         get: operations["transactions_api_wallet_transactions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/wallet/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wallet Activity */
+        get: operations["wallet_activity_api_wallet_activity_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -466,16 +500,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/merchant/enrollments/{uid}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Capture */
+        post: operations["cancel_capture_api_merchant_enrollments__uid__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Capabilities */
+        Capabilities: {
+            /**
+             * Product Mode
+             * @default pilot
+             * @constant
+             */
+            product_mode: "pilot";
+            /**
+             * Funds Mode
+             * @default simulated
+             * @constant
+             */
+            funds_mode: "simulated";
+            /**
+             * Currency
+             * @default MOP
+             * @constant
+             */
+            currency: "MOP";
+            /**
+             * Authorization
+             * @enum {string}
+             */
+            authorization: "mock" | "fpn";
+            /**
+             * Initial Credit
+             * @default 50000
+             */
+            initial_credit: number;
+            demo_topup?: components["schemas"]["DemoTopupCapability"];
+        };
         /** Credentials */
         Credentials: {
             /** Email */
             email: string;
             /** Password */
             password: string;
+        };
+        /** DemoTopupCapability */
+        DemoTopupCapability: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Amount
+             * @default 10000
+             */
+            amount: number;
         };
         /** EnrollmentInput */
         EnrollmentInput: {
@@ -492,6 +588,16 @@ export interface components {
             hand: string;
             /** Capture Consent */
             capture_consent: boolean;
+        };
+        /** EnrollmentStatus */
+        EnrollmentStatus: {
+            /** Enrolled */
+            enrolled: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "enrolled" | "expired" | "cancelled";
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -721,6 +827,29 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** WalletActivityEntry */
+        WalletActivityEntry: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "opening_credit" | "demo_topup" | "purchase" | "adjustment";
+            /** Amount */
+            amount: number;
+            /**
+             * Currency
+             * @default MOP
+             * @constant
+             */
+            currency: "MOP";
+            /** Reference */
+            reference: string;
+            /** Created At */
+            created_at: string;
+            payment?: components["schemas"]["PaymentView"] | null;
+        };
         /** WalletView */
         WalletView: {
             /** Name */
@@ -743,6 +872,26 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    capabilities_api_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Capabilities"];
+                };
+            };
+        };
+    };
     register_api_auth_register_post: {
         parameters: {
             query?: never;
@@ -1024,6 +1173,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PaymentView"][];
+                };
+            };
+        };
+    };
+    wallet_activity_api_wallet_activity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WalletActivityEntry"][];
                 };
             };
         };
@@ -1620,7 +1789,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EnrollmentStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_capture_api_merchant_enrollments__uid__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollmentStatus"];
                 };
             };
             /** @description Validation Error */

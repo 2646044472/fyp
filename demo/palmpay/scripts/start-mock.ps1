@@ -8,6 +8,7 @@ if (-not $env:PALMPAY_OPERATOR_KEY) {
 if (-not $env:PALMPAY_OPERATOR_KEY) { throw 'An operator key is required.' }
 $env:PALMPAY_DEMO = '1'
 $env:PALMPAY_AUTH_PROVIDER = 'mock'
+$env:PALMPAY_FUNDS_MODE = 'simulated'
 & .\.venv\Scripts\python.exe -m alembic upgrade head
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & pnpm build

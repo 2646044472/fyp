@@ -2,12 +2,12 @@ import { test, expect } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
-test('a café purchase settles once across independent wallet and register sessions', async ({ browser }) => {
+test('a cafe purchase settles once across independent wallet and register sessions', async ({ browser }) => {
   const mobile = await browser.newContext({ viewport: {width:390,height:844}, isMobile:true, hasTouch:true })
   const counter = await browser.newContext({ viewport: {width:1440,height:900} })
   const wallet = await mobile.newPage(), merchant = await counter.newPage()
   const email = randomUUID()+'@example.test'
-  mkdirSync('docs/screenshots',{recursive:true})
+  mkdirSync('test-results/screenshots',{recursive:true})
   await merchant.goto('/merchant')
   await merchant.getByLabel('Operator access key').fill('playwright-operator')
   await merchant.getByRole('button',{name:'Open register'}).click()
@@ -16,11 +16,11 @@ test('a café purchase settles once across independent wallet and register sessi
   await expect.poll(() => merchant.locator('.product-photo img').evaluateAll(images => images.filter(image => (image as HTMLImageElement).naturalWidth > 0).length)).toBe(7)
   await merchant.getByRole('button',{name:/Iced Latte/}).click()
   await expect(merchant.locator('.cart-foot')).toContainText('25.00')
-  await merchant.screenshot({path:'docs/screenshots/merchant-desktop.png'})
+  await merchant.screenshot({path:'test-results/screenshots/merchant-desktop.png'})
   await merchant.setViewportSize({width:1024,height:768})
   await expect(merchant.getByRole('heading',{name:'Current order'})).toBeVisible()
   expect(await merchant.evaluate(()=>document.documentElement.scrollWidth)).toBe(1024)
-  await merchant.screenshot({path:'docs/screenshots/merchant-tablet.png'})
+  await merchant.screenshot({path:'test-results/screenshots/merchant-tablet.png'})
   await merchant.setViewportSize({width:1440,height:900})
   await merchant.getByRole('button',{name:'Clear order'}).click()
   await merchant.getByRole('button',{name:'Open wallet'}).click()
@@ -47,9 +47,9 @@ test('a café purchase settles once across independent wallet and register sessi
   await expect(wallet.getByRole('link',{name:'Palm',exact:true})).toHaveCount(0)
   await expect(wallet.locator('.balance')).toContainText('500.00')
   expect(await wallet.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
-  await wallet.screenshot({path:'docs/screenshots/wallet-mobile.png'})
+  await wallet.screenshot({path:'test-results/screenshots/wallet-mobile.png'})
 
-  await merchant.getByRole('link',{name:'Checkout'}).click()
+  await merchant.getByRole('link',{name:'Checkout',exact:true}).click()
   await merchant.getByRole('button',{name:/Iced Latte/}).click()
   await merchant.getByRole('button',{name:'Pay with palm'}).click()
   await expect(merchant.getByRole('heading',{name:'Waiting for palm'})).toBeVisible()
@@ -60,12 +60,12 @@ test('a café purchase settles once across independent wallet and register sessi
   await merchant.getByRole('button',{name:'Simulate approval'}).click()
   await expect(merchant.getByText('Payment successful')).toBeVisible()
   await expect(wallet.locator('.balance')).toContainText('475.00')
-  await expect(wallet.getByRole('status')).toContainText('Payment received')
+  await expect(wallet.locator('.wallet-toast')).toContainText('Payment complete')
   await expect(wallet.locator('.wallet-toast')).toHaveCSS('opacity','1')
-  await wallet.screenshot({path:'docs/screenshots/wallet-payment.png'})
-  await merchant.screenshot({path:'docs/screenshots/merchant-receipt.png'})
+  await wallet.screenshot({path:'test-results/screenshots/wallet-payment.png'})
+  await merchant.screenshot({path:'test-results/screenshots/merchant-receipt.png'})
   const reference = (await merchant.locator('.receipt-reference').innerText()).trim()
-  await wallet.getByRole('status').click()
+  await wallet.locator('.wallet-toast').click()
   await expect(wallet.locator('.receipt-reference')).toHaveText(reference)
   await merchant.reload()
   await wallet.reload()
