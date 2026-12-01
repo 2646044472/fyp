@@ -1,0 +1,138 @@
+{
+  "01_base.stl": {
+    "triangles": 27746,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -77.0,
+        -43.0,
+        0.0
+      ],
+      [
+        77.0,
+        43.0,
+        39.5
+      ]
+    ],
+    "sha256": "42cbd598e3f3b837b3e41fdf59a4f8748b1fbc84a06c007242a5828525fa7347"
+  },
+  "02_lid_optics.stl": {
+    "triangles": 22876,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -76.92,
+        -42.92,
+        0.0
+      ],
+      [
+        76.92,
+        42.92,
+        19.6
+      ]
+    ],
+    "sha256": "41fde0de90949669c2915ce8e19104e45f7387080255ef3a8922d88686bfc707"
+  },
+  "03_camera_cradle.stl": {
+    "triangles": 4440,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -29.95,
+        -16.25,
+        0.0
+      ],
+      [
+        29.95,
+        16.25,
+        5.52
+      ]
+    ],
+    "sha256": "7506d21707bdc7cb52378548bb6e9c5224fbf40920e0a6b7abdfe4393a17471c"
+  },
+  "04_cable_gate.stl": {
+    "triangles": 412,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -7.76,
+        -19.25,
+        0.0
+      ],
+      [
+        7.76,
+        19.25,
+        2.03
+      ]
+    ],
+    "sha256": "e83ea2d880fa5804640308d1852700c72b43f054dbd1551b720b94ca191fd145"
+  },
+  "05_A_typeC.stl": {
+    "triangles": 972,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -17.74,
+        -3.225,
+        0.0
+      ],
+      [
+        17.74,
+        3.225,
+        6.36
+      ]
+    ],
+    "sha256": "2d9de798b5f8130288e9d39eeafce9fc1e176bf6a9caede06da177525a825048"
+  },
+  "06_B_opposite.stl": {
+    "triangles": 628,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -17.74,
+        -3.225,
+        0.0
+      ],
+      [
+        17.74,
+        3.225,
+        6.02
+      ]
+    ],
+    "sha256": "843de896fc2ac1b58f024b435cdf0dc2fa92e97a7149e1b4e24e7717f90cfae1"
+  },
+  "07_C_USB.stl": {
+    "triangles": 628,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -17.74,
+        -2.075,
+        0.0
+      ],
+      [
+        17.74,
+        2.075,
+        6.02
+      ]
+    ],
+    "sha256": "19f7ceb4f16ae7a4c8990e4b36ec04ef46880213f9ddf3e6ff643fcd65e004d4"
+  },
+  "09_shell_starter.stl": {
+    "triangles": 844,
+    "non_two_incident_edges_rounded_1e_4_mm": 0,
+    "bounds_mm": [
+      [
+        -17.835,
+        -7.0,
+        0.0
+      ],
+      [
+        17.835,
+        7.0,
+        4.4
+      ]
+    ],
+    "sha256": "34dd387e40a5fbf926faea7e28679812635c123fea1207ff1d66214007459c30"
+  }
+}
