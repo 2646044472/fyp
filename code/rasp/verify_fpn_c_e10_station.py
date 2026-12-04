@@ -115,7 +115,7 @@ def main():
             feed = Camera()
             app = App(feed)
             page = sut.render_enrollment()
-            assert "FPN + C E10" in page and "at least 60 seconds" in page and "station-review" in page
+            assert "FPN + C E10" in page and "select early" in page and "station-review" in page
             assert 'id="save" hidden' in page and 'id="verify-start"' in page
             assert 'id="save-progress"' in page
             assert 'aria-current=page>② Palm verification' in sut.render_enrollment("/gate")
@@ -156,7 +156,7 @@ def main():
                 assert w.absolute_timeout_s == 60 and w.target_count == sut.CAPTURE_COUNT
                 # Space synthetic exposures beyond the station's 240 ms de-dup
                 # window. Verify enough eligible candidates without relying on
-                # the larger raw pool, and prove the timer still blocks selection.
+                # the larger raw pool, and prove ten alone cannot unlock selection.
                 for _ in range(2 * sut.CAPTURE_COUNT):
                     time.sleep(.27)
                     assert http("/api/demo/enroll/step", t)["status"] != "READY"
@@ -165,9 +165,14 @@ def main():
                         break
                 assert review["eligible_count"] == sut.CAPTURE_COUNT
                 assert not review["minimumComplete"]
-                assert "Capture for at least 60 seconds" in http("/api/station/enroll-select", t, status=400)["message"]
-                with app.demo.lock:
-                    w.absolute_timeout_s = time.monotonic() - w.started_s
+                http("/api/station/enroll-select", t, status=400)
+                for _ in range(30):
+                    time.sleep(.27)
+                    http("/api/demo/enroll/step", t)
+                    review = http("/api/station/enroll-review", t)
+                    if review["minimumComplete"]:
+                        break
+                assert review["candidate_count"] == 24 and time.monotonic() < w.deadline
                 assert http("/api/station/enroll-review", t)["state"] == "collecting"
                 result = http("/api/station/enroll-select", t)
                 assert result["kept"] == sut.CAPTURE_COUNT, result["state"]
@@ -225,6 +230,22 @@ def main():
                 else:
                     raise AssertionError("shape-compatible legacy template accepted")
                 http("/api/fpn/score", {}, status=400)
+
+                # A slower session can still select a smaller pool after the timer.
+                t = {"token": "b" * 32}
+                http("/api/demo/enroll/start", dict(t, user_id="fallback", display_name="Synthetic", hand="left"))
+                for _ in range(2 * sut.CAPTURE_COUNT):
+                    time.sleep(.27)
+                    http("/api/demo/enroll/step", t)
+                    review = http("/api/station/enroll-review", t)
+                    if review["eligible_count"] == sut.CAPTURE_COUNT:
+                        break
+                assert review["eligible_count"] == sut.CAPTURE_COUNT and not review["minimumComplete"]
+                with app.demo.lock:
+                    window = app.demo.enrollment_session["station_window"]
+                    window.absolute_timeout_s = time.monotonic() - window.started_s
+                assert http("/api/station/enroll-select", t)["kept"] == sut.CAPTURE_COUNT
+                http("/api/demo/enroll/cancel", t)
             finally:
                 server.shutdown()
                 server.server_close()

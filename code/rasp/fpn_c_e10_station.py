@@ -214,6 +214,9 @@ def score_gallery(np, probe, store, required, *, threshold=None, template_cache=
 
 def make_camera(base, frame_class, backend, localizer, np, cv):
     class Camera(base):
+        # The continuous station ranks a full candidate pool across exposures.
+        enrollment_sample_window = 0.
+
         def jpeg_frame(self):
             with self._jpeg_lock:
                 with self.lock:
@@ -671,7 +674,7 @@ def build_handler(application, enrollment_html):
                 if route.endswith("/commit"):
                     message = "Could not save. Make sure all 10 photos are selected and the hand is correct."
                 elif route.endswith("-select"):
-                    message = "Capture for at least 60 seconds, collect 10 candidates, and wait for the current frame to finish processing before selecting."
+                    message = "Wait for the candidate pool and the current frame to finish before selecting 10 distinct photos."
                 elif route == "/api/fpn/verify":
                     message = "Could not match the enrolled templates. Refresh and try again."
                 return self.respond({"message": message or "This operation is temporarily unavailable. Refresh and try again."}, 400)

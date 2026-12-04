@@ -1,7 +1,7 @@
 """Bridge the old enrollment candidate callbacks to one bounded staged selection."""
 import math
 import time
-from ranked_window import Candidate, Window, candidate_exclusion
+from ranked_window import MAX_POOL_SIZE, Candidate, Window, candidate_exclusion
 from enrollment_review import SLOTS, attach_frame
 
 
@@ -144,11 +144,12 @@ def sync_continuous(s, window, now, *, stop, select):
     capture_now = now if paused_at is None else paused_at
     _, chosen = window.status(capture_now)
     s["station_eligible_count"] = len(chosen)
-    if capture_now >= window.deadline:
+    full_selection = len(chosen) == window.target_count and len(window.pool) >= MAX_POOL_SIZE
+    if capture_now >= window.deadline or full_selection:
         s["station_minimum_complete"] = True
     if select:
         if not s.get("station_minimum_complete") or len(chosen) != window.target_count:
-            raise ValueError("Capture for at least 60 seconds and collect 10 distinct candidates.")
+            raise ValueError("Collect more candidates before selecting photos.")
         from enrollment_final_rank import rank_final
 
         chosen = rank_final(window, chosen, s["station_payloads"],

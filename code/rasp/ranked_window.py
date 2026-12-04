@@ -2,6 +2,8 @@
 from dataclasses import dataclass, field
 import math
 
+MAX_POOL_SIZE = 24
+
 @dataclass(frozen=True)
 class Candidate:
     frame_id: int
@@ -235,7 +237,7 @@ class Window:
         if usable(c) and self.started_s<=c.captured_s<=now:
             if self.first_valid_s is None:
                 self.first_valid_s=now
-            if len(self.pool) >= 24:
+            if len(self.pool) >= MAX_POOL_SIZE:
                 protected = self.picks()
                 discard = next(item for item in self.pool if item not in protected)
                 self.pool.remove(discard)

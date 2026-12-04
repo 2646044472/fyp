@@ -122,7 +122,7 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
       </div>
     </form>
     <progress id="save-progress" aria-label="Saving selected photos" style="width:100%; margin-top:12px" hidden></progress>
-    <p class="status" id="capture-status" role="status">Choose a hand and capture for at least 60 seconds before selecting photos.</p>
+    <p class="status" id="capture-status" role="status">Choose a hand and start capture. You can select early when the candidate pool is full.</p>
     <section class="diagnostics" id="capture-feedback" hidden aria-label="Capture diagnostics">
       <h2>Current frame</h2><p id="frame-feedback" class="hint"></p>
       <h2 style="margin-top:10px">Last capture attempt</h2><p id="attempt-feedback" class="hint"></p>
@@ -571,7 +571,7 @@ function applyReview(data) {
     if (data.preview_ms_remaining > 0) {
       msg = data.preview_waiting_camera ? 'Opening the camera. The countdown starts when the preview appears.' : 'Use the five-second preview to settle your position, then capture begins.';
     } else if (data.minimumComplete && enough) {
-      msg = '60 seconds captured. Candidate pool: ' + data.candidate_count + ' photos. Keep capturing or select 10 photos.';
+      msg = 'Ready to select. Candidate pool: ' + data.candidate_count + ' photos. Keep capturing or select 10 photos.';
     } else {
       msg = (data.minimumComplete ? 'Continue capturing' : 'Capturing') + ' · Eligible: ' +
         data.eligible_count + ' / ' + data.required + ' photos. Tilt your palm slightly and hold it still after moving.';
@@ -1089,7 +1089,7 @@ async function library() {
 
 if (page === '/enroll') {
   $('title').textContent = 'Palmprint capture';
-  $('subtitle').textContent = 'FPN + C E10 · Capture for at least 60 seconds, then select 10 photos.';
+  $('subtitle').textContent = 'FPN + C E10 · Select 10 distinct photos once the pool is full or after 60 seconds.';
   $('camera-page').hidden = $('capture').hidden = $('capture-reference').hidden = false;
   setInterval(() => { if (review?.state === 'collecting') clock(); }, 200);
   try { session = JSON.parse(sessionStorage.getItem(storage) || 'null'); } catch (_) {}

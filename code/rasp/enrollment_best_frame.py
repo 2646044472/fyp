@@ -113,6 +113,7 @@ def install(app):
 
     def capture_best(camera):
         recorded = select_frame(camera, strict_ready, app.CaptureProcessingFailure,
+                                sample_window=getattr(camera, "enrollment_sample_window", .60),
                                 hard_deadline=getattr(local,"capture_deadline",math.inf))
         local.review_frame = (recorded[2]["capture_frame_id"], recorded[1],
                               recorded[2]["station_captured_s"], recorded[2]["station_original_jpeg"])
