@@ -30,12 +30,15 @@ def finite_roi_quality(quality):
 
 
 def select_frame(feed, is_ready, failure_class, *, clock=time.monotonic,
-                 first_timeout=2.0, sample_window=0.60, hard_deadline=math.inf):
+                 first_timeout=2.0, sample_window=0.60, hard_deadline=math.inf,
+                 window_start=None, consumed_id=-1):
     with feed.frame_condition:
         started = clock()
         first = feed.latest
-        after = max(getattr(feed, "station_enroll_last", -1),
-                    -1 if first is None else first.frame_id)
+        after = max(getattr(feed, "station_enroll_last", -1), consumed_id)
+        minimum_stamp = started if window_start is None else window_start
+        if window_start is None and first is not None:
+            after = max(after, first.frame_id)
         best = None
         deadline = min(started + first_timeout,hard_deadline)
         while feed.running:
@@ -53,7 +56,7 @@ def select_frame(feed, is_ready, failure_class, *, clock=time.monotonic,
                                             and 0 <= age <= 1.25)
                 score = finite_roi_quality(stat.get("quality", {}))
                 quad = getattr(p, "enrollment_quad", p.roi_quad)
-                if (c.captured_monotonic >= started and score is not None
+                if (c.captured_monotonic >= minimum_stamp and score is not None
                         and p.roi is not None and quad is not None
                         and not is_ready(ranking_status(stat))):
                     key = (*score, c.frame_id)
@@ -113,8 +116,11 @@ def install(app):
 
     def capture_best(camera):
         recorded = select_frame(camera, strict_ready, app.CaptureProcessingFailure,
+                                first_timeout=.4 if getattr(camera, "use_ready_exposure", False) else 2.,
                                 sample_window=getattr(camera, "enrollment_sample_window", .60),
-                                hard_deadline=getattr(local,"capture_deadline",math.inf))
+                                hard_deadline=getattr(local,"capture_deadline",math.inf),
+                                window_start=getattr(local, "window_start", None) if getattr(camera, "use_ready_exposure", False) else None,
+                                consumed_id=getattr(local, "consumed_id", -1))
         local.review_frame = (recorded[2]["capture_frame_id"], recorded[1],
                               recorded[2]["station_captured_s"], recorded[2]["station_original_jpeg"])
         return recorded
@@ -152,6 +158,8 @@ def install(app):
             local.enrollment = previous
             local.review_frame = None
             local.capture_deadline = math.inf
+            local.window_start = None
+            local.consumed_id = -1
     flow.DemoFlow.enrollment_step = enrollment_step
     if hasattr(flow.DemoFlow, "enrollment_start"):
         original_start = flow.DemoFlow.enrollment_start

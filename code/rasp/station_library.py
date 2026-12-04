@@ -46,12 +46,13 @@ def list_archives(root):
         if not valid_id(folder.name) or folder.is_symlink() or not folder.is_dir():
             continue
         data = read_manifest(folder)
-        samples = [dict(index=i, size=s["analysis_size"], quad=s["roi_quad_at_analysis_size"])
+        samples = [dict(index=i, size=s["analysis_size"], quad=s["roi_quad_at_analysis_size"],
+                             review_reason=s.get("review_reason"))
                    for i, s in enumerate(data["samples"], 1) if not deleted_sample(folder, i).exists()]
         if not samples:
             continue
         stat = (folder / "manifest.json").stat()
-        archives.append(dict(id=folder.name, participant=data["participant_code"], hand=data["hand"],
+        archives.append(dict(id=folder.name, review_only=data.get("review_only", False), participant=data["participant_code"], hand=data["hand"],
                              display_name=data.get("display_name") or data["participant_code"],
                              saved=archive_timestamp(data, stat), revision=str(stat.st_mtime_ns),
                              samples=samples))

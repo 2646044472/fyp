@@ -66,7 +66,7 @@ def review_detail_jpeg(candidate):
     return cached
 
 
-def save_enrollment(root, store, user_id, batch, metadata, session, *, update_template=True, include_native_roi=False):
+def save_enrollment(root, store, user_id, batch, metadata, session, *, update_template=True, include_native_roi=False, review_only=False):
     frame_ids = session["selected_frame_ids"]
     candidates = {candidate.frame_id: candidate for candidate in session["photo_candidates"]}
     target = session.get("station_target_count", 5)
@@ -97,6 +97,8 @@ def save_enrollment(root, store, user_id, batch, metadata, session, *, update_te
                             "original_size": size, "native_camera_jpeg": payload["station_native_original"],
                             "analysis_size": list(candidate.frame_size),
                             "roi_quad_at_analysis_size": candidate.roi_quad.tolist()})
+            if review_only:
+                samples[-1]["review_reason"] = payload["review_reason"]
             if include_native_roi:
                 detail, detail_size = native_roi_png(candidate)
                 name = f"{index:02d}-roi-native.png"
@@ -104,6 +106,8 @@ def save_enrollment(root, store, user_id, batch, metadata, session, *, update_te
                 samples[-1].update(native_roi=name, native_roi_size=detail_size)
         manifest = {"participant_code": user_id, "display_name": metadata["display_name"],
                     "hand": session["hand"], "samples": samples}
+        if review_only:
+            manifest["review_only"] = True
         write_file(temp / "manifest.json", json.dumps(manifest, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8"))
         sync_directory(temp)
         os.replace(temp, target)

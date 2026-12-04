@@ -94,7 +94,9 @@ def classify_frame(np, cv, backend, model, rgb, *, processed_age):
     if processed_age() > MAX_FRAME_AGE:
         return None, None, {"contrast": 0., "sharpness": 0.}, "fpn_frame_stale"
     if roi is None:
-        return None, None, {"contrast": 0., "sharpness": 0.}, reason
+        directional = (reason == "invalid_original_geometry" and corners is not None and corners.shape == (4, 2)
+                       and np.isfinite(corners).all() and cv.isContourConvex(corners.astype(np.float32)))
+        return None, corners if directional else None, {"contrast": 0., "sharpness": 0.}, reason
     if (roi.dtype != np.uint8 or roi.shape != (128, 128)
             or corners.shape != (4, 2) or not np.isfinite(corners).all()):
         return None, None, {"contrast": 0., "sharpness": 0.}, "fpn_output_mismatch"
@@ -107,22 +109,25 @@ def classify_frame(np, cv, backend, model, rgb, *, processed_age):
     return roi, corners, quality, "valid"
 
 
-def crop_quality_issue(np, cv, roi):
+def crop_quality_issue(np, cv, roi, quality=None):
     """Screen the model's own 128px crop before accepting this exposure."""
     smooth = cv.GaussianBlur(roi, (5, 5), 0)
     center = smooth[32:96, 32:96].astype(np.float32)
     if np.mean((roi <= 5) | (roi >= 250)) > .20:
         return "roi_exposure"
     low, gray, high = np.percentile(center, (10, 50, 90))
-    if high - low < 10:
-        return "roi_low_contrast"
     spread = float(np.median(np.abs(center - gray)))
     mask = (np.abs(smooth.astype(np.float32) - gray) > max(32., 5.93 * spread)).astype(np.uint8)
     _, labels, stats, _ = cv.connectedComponentsWithStats(mask)
     border = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
     if any(stats[k, cv.CC_STAT_AREA] >= .10 * roi.size for k in border if k):
         return "roi_background"
-    if patch_detail(np, cv, roi) < .85:
+    detail = patch_detail(np, cv, roi)
+    if quality is not None:
+        quality["review_usable"] = bool(high - low >= 5 and detail >= .45)
+    if high - low < 10:
+        return "roi_low_contrast"
+    if detail < .85:
         return "roi_blurry"
     return None
 
@@ -242,23 +247,36 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
     class Camera(base):
         # The continuous station ranks a full candidate pool across exposures.
         enrollment_sample_window = 0.
+        use_ready_exposure = True
 
-        def jpeg_frame(self):
+        def preview_packet(self):
             with self._jpeg_lock:
                 with self.lock:
                     if not self._camera_frame_state()["camera_ready"] or self.latest is None:
                         raise RuntimeError("camera unavailable")
                     frame = self.latest_processed
-                    annotated = (frame is not None and frame.enrollment_quad is not None
-                                 and 0 <= time.monotonic() - frame.captured.captured_monotonic <= MAX_FRAME_AGE)
-                    source = frame.captured if annotated else self.latest
-                    key = (source.frame_id, annotated)
+                    fresh = frame is not None and 0 <= time.monotonic() - frame.captured.captured_monotonic <= MAX_FRAME_AGE
+                    source = frame.captured if fresh else self.latest
+                    key = (source.frame_id, fresh)
                     if getattr(self, "_station_preview_key", None) == key:
                         return self._station_preview
-                data = self._encode_preview(source.image, frame.enrollment_quad if annotated else None,
-                                            frame.roi_status if annotated else {"roi_mode": "capture"})
-                self._station_preview_key, self._station_preview = key, data
-                return data
+                guide = {"reason": "fpn_frame_stale", "box": None, "run": None}
+                preview = source.image
+                if fresh:
+                    guide = {"reason": frame.roi_status["roi_reason"], "box": frame.roi_status["guide_box"],
+                             "id": source.frame_id, "run": frame.roi_status["quality_run"],
+                             "review_usable": frame.roi_status["quality"].get("review_usable", False)}
+                    if frame.roi_quad is not None:
+                        from PIL import ImageDraw
+                        preview = preview.copy()
+                        ImageDraw.Draw(preview).polygon([tuple(map(float, p)) for p in frame.roi_quad],
+                                                        outline=(37, 211, 102), width=3)
+                packet = self._encode_preview(preview, None, {"roi_mode": "capture"}), guide
+                self._station_preview_key, self._station_preview = key, packet
+                return packet
+
+        def jpeg_frame(self):
+            return self.preview_packet()[0]
 
         def _processing_loop(self):
             previous = None
@@ -275,8 +293,9 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                         np, cv, backend, localizer, np.asarray(captured.image, dtype=np.uint8),
                         processed_age=lambda: time.monotonic() - captured.captured_monotonic,
                     )
+                    detected_roi = roi
                     if roi is not None:
-                        issue = crop_quality_issue(np, cv, roi)
+                        issue = crop_quality_issue(np, cv, roi, quality)
                         if issue:
                             roi, reason = None, issue
                         else:
@@ -286,7 +305,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                             if not settled:
                                 roi, reason = None, "roi_settling"
                 except Exception:
-                    roi, corners, quality, reason = None, None, {"contrast": 0., "sharpness": 0.}, "fpn_processing_error"
+                    roi, detected_roi, corners, quality, reason = None, None, None, {}, "fpn_processing_error"
                 valid = roi is not None
                 if not valid:
                     run = None
@@ -303,16 +322,17 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                     "demo_quality_status": state, "demo_quality_reason": None if valid else reason,
                     "demo_quality_consecutive_frames": int(valid), "demo_quality_required_frames": 1,
                     "enrollment_geometry_valid": valid, "quality": quality, "quality_run": run,
+                    "guide_box": (np.round(corners / captured.image.size, 4).tolist() if corners is not None else None),
                     "preview_label": "FPN ROI",
-                    "capture_reference": capture_reference(np, cv, roi, corners, captured.image.size) if valid else None,
+                    "capture_reference": capture_reference(np, cv, detected_roi, corners, captured.image.size) if detected_roi is not None else None,
                     "captured_monotonic_ms": captured.captured_monotonic * 1000.,
                     "processed_monotonic_ms": time.monotonic() * 1000.,
                 }
                 with self.frame_condition:
                     # Replace stale success even on failure; never recycle it.
                     self.latest_processed = frame_class(
-                        captured, corners if valid else None,
-                        roi if valid else np.zeros((128, 128), np.uint8), status, corners if valid else None)
+                        captured, corners if detected_roi is not None else None,
+                        detected_roi if detected_roi is not None else np.zeros((128, 128), np.uint8), status, corners if valid else None)
                     self.latest_roi_status = status
                     self.frame_condition.notify_all()
     return Camera
@@ -485,6 +505,69 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             if original_size is not None:
                 status["original_capture_size"] = list(original_size)
             return status
+        def sample_for_review(self, token):
+            from enrollment_window_adapter import preview_remaining
+            from PIL import Image
+            with self.power.lock:
+                camera = self.camera
+                if camera is None or (self.managed_camera and self.power.owner != ("capture", token)):
+                    return
+                with camera.lock:
+                    frame = camera.latest_processed
+                    if frame is None or not camera._camera_frame_state()["camera_ready"]:
+                        return
+            with self.demo.lock:
+                s = self.demo._active_enrollment(token)
+                stamp = frame.captured.captured_monotonic
+                if (not active_enrollment(self.demo) or s.get("station_state") != "collecting" or preview_remaining(s)
+                        or stamp < s["station_window"].started_s or not 0 <= time.monotonic() - stamp <= MAX_FRAME_AGE
+                        or frame.captured.frame_id <= s.get("review_last_frame", -1)
+                        or not frame.roi_status["quality"].get("review_usable") or frame.roi_quad is None):
+                    return
+                reason = frame.roi_status["roi_reason"] or "valid"
+                photos = s.setdefault("review_photos", [])
+                raw = frame.captured.original_jpeg
+                if raw is None:
+                    out = io.BytesIO()
+                    frame.captured.image.save(out, "JPEG", quality=90)
+                    raw = out.getvalue()
+                if len(photos) >= 96 or s.get("review_bytes", 0) + len(raw) + 32768 > 64 * 1024**2:
+                    s["review_full"] = True
+                    return
+                out = io.BytesIO()
+                Image.fromarray(frame.roi).save(out, "PNG", compress_level=1)
+                encoded = base64.b64encode(out.getvalue()).decode("ascii")
+                payload = {"station_original_jpeg": raw, "station_native_original": frame.captured.original_jpeg is not None,
+                           "encoded_roi": encoded, "review_reason": reason}
+                photos.append(SimpleNamespace(frame_id=frame.captured.frame_id, roi_quad=frame.roi_quad,
+                                              frame_size=frame.captured.image.size, payload=payload))
+                s["review_bytes"] = s.get("review_bytes", 0) + len(raw) + len(encoded)
+                s["review_last_frame"] = frame.captured.frame_id
+
+        def save_review_batch(self, token, request_id):
+            from enrollment_archive import save_enrollment
+            if not isinstance(request_id, str) or not re.fullmatch("[0-9a-f]{32}", request_id):
+                raise ValueError("Invalid review batch request.")
+            with self.demo.lock:
+                s = self.demo._active_enrollment(token)
+                if not active_enrollment(self.demo):
+                    raise ValueError("Capture session expired.")
+                if s.get("review_save_id") == request_id:
+                    return s["review_save_result"]
+                photos = s.get("review_photos", [])
+                if not photos:
+                    raise ValueError("No review photos yet.")
+                batch = dict(hand=s["hand"], station_target_count=len(photos), photo_candidates=photos,
+                             selected_frame_ids=[p.frame_id for p in photos],
+                             selected_roi_images=[p.payload["encoded_roi"] for p in photos])
+                archive = save_enrollment(self.demo.enrollment_archive_root, self.demo.store, s["user_id"], None,
+                                          {"display_name": s["display_name"]}, batch, update_template=False,
+                                          review_only=True)
+                result = {"status": "REVIEW_SAVED", "count": len(photos), "archive": archive}
+                s.update(review_photos=[], review_bytes=0, review_full=False, review_save_id=request_id,
+                         review_save_result=result, last_activity=time.monotonic())
+                return result
+
         def encode_rois(self, crops):
             with self.encode_lock:
                 feature = np.asarray(backend.encode_c(c_model, crops, device="cpu"))
@@ -503,7 +586,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                 raise demo_flow.CaptureProcessingFailure("ROI_NOT_READY")
             out = io.BytesIO()
             from PIL import Image
-            Image.fromarray(crop).save(out, "PNG")
+            Image.fromarray(crop).save(out, "PNG", compress_level=1)
             tags = {"roi_quad": quad, "frame_size": full.size, "capture_frame_id": snapshot["capture_frame_id"],
                     "capture_kind": CAPTURE_SOURCE, "localization_reused": True}
             # The station ranks pixels and geometry. It embeds only the final template photos.
@@ -549,6 +632,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                             or time.monotonic() - frame.captured.captured_monotonic > SCORE_AGE_LIMIT):
                         raise VerificationUnavailable("Palm moved or focus changed. Hold still and try again.")
                 result["quality_run"] = run
+                result["frame_id"] = frame.captured.frame_id
                 prior = self.previous_winner
                 self.previous_winner = None
                 if result["decision"] == "MATCH":
@@ -597,10 +681,12 @@ def build_handler(application, enrollment_html):
                 self.headers.get("Origin") in {None, "http://" + h}
             )
 
-        def image(self, data, mime):
+        def image(self, data, mime, *, guide=None):
             self.send_response(200)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
+            if guide is not None:
+                self.send_header("X-Palm-Guide", json.dumps(guide, separators=(",", ":"), allow_nan=False))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             try:
@@ -622,6 +708,7 @@ def build_handler(application, enrollment_html):
             if route == "/station-health":
                 status = application.status()
                 return self.respond({"backend": PIPELINE, "mode": "scores_only",
+                                    "inference_engine": getattr(application, "inference_engine", "torch"),
                                     "ready": not status["camera_open"] or bool(status.get("camera_ready") and status.get("processing_thread_alive")),
                                     "camera_open": status["camera_open"],
                                     "camera_ready": status["camera_ready"],
@@ -634,10 +721,10 @@ def build_handler(application, enrollment_html):
                     camera = application.camera
                     if camera is None:
                         return self.respond({"message": "Camera on standby."}, 503)
-                    data = camera.jpeg_frame()
+                    data, guide = camera.preview_packet()
                 except (OSError, RuntimeError, ValueError):
                     return self.respond({"message": "Waiting for the local camera."}, 503)
-                return self.image(data, "image/jpeg")
+                return self.image(data, "image/jpeg", guide=guide)
             return self.respond({"message": "This route is not available on this station."}, 404)
 
         def do_POST(self):
@@ -648,7 +735,7 @@ def build_handler(application, enrollment_html):
                 "/api/demo/enroll/start", "/api/demo/enroll/status", "/api/demo/enroll/step",
                 "/api/demo/enroll/commit", "/api/demo/enroll/cancel", "/api/station/enroll-review",
                 "/api/station/enroll-remove", "/api/station/enroll-refill", "/api/station/enroll-stop",
-                "/api/station/enroll-select",
+                "/api/station/enroll-select", "/api/station/enroll-save-review",
                 "/api/fpn/score", "/api/fpn/verify", "/api/fpn/camera", "/api/station/camera-sleep", "/api/station/enroll-image",
                 "/api/library/list", "/api/library/image", "/api/library/delete", "/api/library/edit",
             }
@@ -716,12 +803,21 @@ def build_handler(application, enrollment_html):
                 elif route.endswith("/status"):
                     result = flow.enrollment_status(token)
                 elif route.endswith("/step"):
+                    include_review = data.get("include_review") is True
+                    known = data.get("known_frames", []) if include_review else []
+                    if not isinstance(known, list) or len(known) > CAPTURE_COUNT or any(type(i) is not int for i in known):
+                        raise ValueError("Invalid review frame list.")
+                    application.sample_for_review(token)
                     result = flow.enrollment_step(token, selection_only=data.get("selection_only") is True)
+                    if include_review:
+                        result = mutate(flow, token, geometry=True, known_frames=known)
                 elif route.endswith("/commit"):
                     result = flow.enrollment_commit(token, str(data.get("confirm_hand", "")))
                     result.pop("balance_cents", None)
                 elif route.endswith("/cancel"):
                     result = flow.enrollment_cancel(token)
+                elif route.endswith("-save-review"):
+                    result = application.save_review_batch(token, data.get("request_id"))
                 elif route.endswith("-refill"):
                     result = start_refill(flow, token)
                 else:
@@ -775,6 +871,8 @@ def main(argv=None):
     parser.add_argument("--uvc-native-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
                         help="Keep native MJPEG originals while processing at 640×480.")
     parser.add_argument("--cpu-threads", type=int, choices=(1, 2, 3, 4), default=2)
+    parser.add_argument("--inference-engine", choices=("torch", "onnx"), default="torch")
+    parser.add_argument("--onnx-threads", type=int, choices=(1, 2, 3, 4), default=4)
     parser.add_argument("--match-threshold", type=float, default=DEMO_MATCH_THRESHOLD,
                         help="Demo cosine threshold. Default 0.80 is an uncalibrated starting point.")
     args = parser.parse_args(argv)
@@ -798,6 +896,14 @@ def main(argv=None):
             # Bind first; no camera race if an existing process owns this port.
             server = ThreadingHTTPServer(("127.0.0.1", PORT), BaseHTTPRequestHandler)
             try:
+                engine = "torch"
+                if args.inference_engine == "onnx":
+                    try:
+                        from station_onnx import accelerate
+                        fpn, c = accelerate(fpn, c, args.onnx_threads)
+                        engine = "onnx-fp32"
+                    except Exception as error:
+                        print(f"Using native PyTorch after ONNX startup check: {type(error).__name__}: {error}", file=sys.stderr)
                 Camera, App = station_stack(base, backend, fpn, c, args.runtime, identity, np, cv2,
                                             match_threshold=args.match_threshold)
                 # Internal 'fixed' prevents creating any legacy tracker; the override
@@ -813,6 +919,7 @@ def main(argv=None):
                         uvc_native_size=native_size, initial_frame_id=last_frame,
                     )
                 application = App(create_feed=create_feed, native_size=native_size)
+                application.inference_engine = engine
                 try:
                     server.RequestHandlerClass = build_handler(application, render_enrollment())
                     print(f"FPN+C capture and verification: http://127.0.0.1:{PORT}/enroll", flush=True)

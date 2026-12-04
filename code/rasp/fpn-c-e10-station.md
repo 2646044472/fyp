@@ -19,6 +19,14 @@ python fpn_c_e10_station.py \
 
 Run the commands from `code/rasp/`. The UVC options must point to an actual local Video Capture device, and `--uvc-native-size` must match an MJPEG size listed by `v4l2-ctl --list-formats-ext`. With those options set, the station preserves the original JPEG and uses 640×480 for preview and recognition. For CSI, omit both UVC options; if needed, use `--csi-tuning /PATH/TO/LOCAL/tuning.json`. The process loads dependencies and models before opening the camera. It exits with a nonzero status if the device is incompatible; it does not silently fall back to the old models. The station binds only to `127.0.0.1:8080`. Do not expose it to the LAN or public internet.
 
+## CPU inference and capture timing
+
+PyTorch remains the default. For the optional float32 ONNX CPU path, install `onnx==1.23.2` and `onnxruntime==1.32.0` in the station Python environment and add `--inference-engine onnx`. The station exports both verified checkpoints in memory at startup, checks corners, confidence and single/batched embeddings against PyTorch, and reports the active engine at `/station-health`. An export or parity failure restores native inference and writes the reason to the service log. The ONNX thread count defaults to four and can be set with `--onnx-threads`.
+
+During continuous capture each step can consume the latest qualifying exposure already processed within the active window. A consumed frame, an exposure before the current window or an expired crop cannot become a new candidate. Preview requests carry guidance for the exact displayed JPEG. A browser can rotate or mirror the preview under **Preview orientation**. This setting persists on the same browser origin and applies to both capture and verification. Originals, model crops and templates use camera coordinates.
+
+Use **Save for review** to keep an incomplete batch while continuing capture. It stores originals, model crops, coordinates and the per-frame reason, with a limit of 96 buffered photos or about 64 MiB per batch. It accepts some lower-detail crops for inspection after the exposure, geometry and background checks. Only an explicitly confirmed selection can create enrollment templates. A successful two-frame verification shows the identity and adds a timestamped entry to the current page’s pass history.
+
 ## Validate enrollment and scoring
 
 - Open the [8080 enrollment page](http://127.0.0.1:8080/enroll) and check for **FPN + C E10**. [`/station-health`](http://127.0.0.1:8080/station-health) reports `backend: fpn-c-e10-frozen`, `mode: scores_only`, and device readiness. A `ready: true` result does not mean just any frame is suitable for enrollment. The camera preview runs independently, and FPN processes only the most recent pending frame. Stale frames are not reused. If you see `fpn_frame_stale`, check actual inference time on the Pi.

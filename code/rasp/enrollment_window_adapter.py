@@ -244,6 +244,8 @@ def run_step(flow, original, local, token, *args, **kwargs):
         # Existing flow still handles capture/feature safety and de-duplication;
         # disable only its legacy finalizer (8+second wait, absolute quality).
         local.capture_deadline=w.deadline
+        local.window_start = w.started_s
+        local.consumed_id = w.latest_consumed_id
     try:
         base=original(flow,token,*args,**kwargs)
         fresh=local.review_frame
@@ -267,6 +269,11 @@ def run_step(flow, original, local, token, *args, **kwargs):
                     s["photo_candidates"][:] = [photo for photo in s["photo_candidates"] if photo.frame_id in active_ids]
             elif s.get("station_continuous"):
                 s["photo_candidates"][:] = [photo for photo in s["photo_candidates"] if photo.frame_id in s["station_payloads"]]
+            if fresh and last_attempt:
+                for photo in reversed(s.get("review_photos", ())):
+                    if photo.frame_id == fresh[0]:
+                        photo.payload["review_reason"] = last_attempt
+                        break
             s["station_last_rejection"] = last_attempt
             # Review/status/stop may have sealed this same Window during I/O.
             # Publish only its chosen descriptors; never retain a late arrival.

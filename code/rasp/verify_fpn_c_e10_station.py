@@ -76,6 +76,7 @@ def main():
     assert sut.aligned_corners(np, quad, quad + 4)
     assert not sut.aligned_corners(np, quad, quad + 40)
     blurred = threading.Event()
+    borderline = threading.Event()
     frame_class = camera_contract.CapturedFrame
     encoded_batches = []
 
@@ -114,6 +115,8 @@ def main():
                 with self.frame_condition:
                     index += 1
                     img = image_for(index)
+                    if borderline.is_set():
+                        img = Image.fromarray(100 + np.asarray(img) // 8)
                     if blurred.is_set():
                         img = Image.fromarray(cv2.GaussianBlur(np.asarray(img), (0, 0), 5.))
                     self.latest = self.pending_frame = frame_class(index, img, time.monotonic())
@@ -198,12 +201,19 @@ def main():
                     if review["eligible_count"] == sut.CAPTURE_COUNT:
                         break
                 assert review["eligible_count"] == sut.CAPTURE_COUNT
+                assert review["review_photo_count"] > 0
+                review_request = dict(t, request_id="f" * 32)
+                batch = http("/api/station/enroll-save-review", review_request)
+                assert http("/api/station/enroll-save-review", review_request) == batch
+                assert not encoded_batches and not list((root / "templates").glob("*"))
+                saved_review, = http("/api/library/list", {})["archives"]
+                assert saved_review["review_only"] and len(saved_review["samples"]) == batch["count"]
+                assert all(sample["review_reason"] for sample in saved_review["samples"])
                 assert not review["minimumComplete"]
                 http("/api/station/enroll-select", t, status=400)
                 for _ in range(30):
                     time.sleep(.27)
-                    http("/api/demo/enroll/step", t)
-                    review = http("/api/station/enroll-review", t)
+                    review = http("/api/demo/enroll/step", dict(t, include_review=True))
                     if review["minimumComplete"]:
                         break
                 assert review["candidate_count"] == 24 and time.monotonic() < w.deadline
@@ -260,7 +270,8 @@ def main():
                 expected = np.stack([np.asarray(Image.open(archive_path / sample["roi"]))[0]
                                      for sample in chosen[:sut.TEMPLATE_COUNT]]).astype(np.float32) + 1.
                 np.testing.assert_array_equal(data[:, :128], expected)
-                assert len(http("/api/library/list", {})["archives"][0]["samples"]) == sut.CAPTURE_COUNT
+                confirmed, = [a for a in http("/api/library/list", {})["archives"] if not a["review_only"]]
+                assert len(confirmed["samples"]) == sut.CAPTURE_COUNT
                 assert Image.open(io.BytesIO(http("/api/library/image",
                     {"archive": archive, "index": sut.CAPTURE_COUNT, "kind": "model"}))).size == (128, 128)
                 verified = sut.score_gallery(np, data[0], app.demo.store, app.demo.gallery.required_metadata,
@@ -312,6 +323,24 @@ def main():
                     window.absolute_timeout_s = time.monotonic() - window.started_s
                 assert http("/api/station/enroll-select", t)["kept"] == sut.CAPTURE_COUNT
                 http("/api/demo/enroll/cancel", t)
+
+                borderline.set()
+                t = {"token": "c" * 32}
+                http("/api/demo/enroll/start", dict(t, user_id="review", display_name="Synthetic", hand="left"))
+                time.sleep(.2)
+                with feed.lock:
+                    frame = feed.latest_processed
+                    assert frame.roi_status["roi_reason"] == "roi_low_contrast"
+                    assert frame.roi_quad is not None and frame.enrollment_quad is None
+                review = http("/api/demo/enroll/step", dict(t, include_review=True))
+                assert review["review_photo_count"] == 1 and review["candidate_count"] == 0
+                request_id = dict(t, request_id="e" * 32)
+                single = http("/api/station/enroll-save-review", request_id)
+                assert single["count"] == 1 and http("/api/station/enroll-save-review", request_id) == single
+                saved = next(a for a in http("/api/library/list", {})["archives"] if a["id"] == single["archive"])
+                assert saved["review_only"] and saved["samples"][0]["review_reason"] == "roi_low_contrast"
+                http("/api/demo/enroll/cancel", t)
+                http("/api/fpn/verify", dict(t, threshold=0.), status=409)
             finally:
                 server.shutdown()
                 server.server_close()

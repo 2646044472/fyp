@@ -106,6 +106,7 @@ def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=Fal
                 "station_capture_ms_remaining": max(0, int(1000 * capture_remaining(s))),
                 "candidate_count": len(s["station_payloads"]),
                 "reserve_count": len(s.get("station_reserves", ())),
+                "review_photo_count": len(s.get("review_photos", ())), "review_full": s.get("review_full", False),
                 "attempts": s.get("attempts", 0),
                 "duplicates": s.get("duplicate_frames", 0),
                 "last_rejection": s.get("station_last_rejection"),

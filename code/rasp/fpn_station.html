@@ -13,7 +13,13 @@ h1,h2,p{margin:0}h1{font-size:1.85rem}h2{font-size:1.12rem}.hint{color:var(--mut
 .card{background:white;border:1px solid var(--edge);border-radius:15px;padding:19px;box-shadow:0 2px 8px #163c6010}
 .row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}
 .preview{display:grid;place-items:center;aspect-ratio:4/3;background:#142334;border-radius:10px;overflow:hidden;margin:11px 0;color:#cfdeed}
-.preview>*{grid-area:1/1}.preview img{width:100%;height:100%;object-fit:contain;display:block}
+.preview{position:relative}.preview>*{grid-area:1/1}
+.orientation{margin:5px 0}.orientation summary{cursor:pointer;width:fit-content;color:var(--blue);font-weight:650}.orientation .row{margin:6px 0}
+#frame-cue{position:absolute;z-index:1;transform:translate(-50%,-100%);max-width:95%;width:max-content;padding:6px 12px;border-radius:8px;background:#102735ed;color:white;line-height:1.3;font-size:clamp(14px,2vw,21px);font-weight:650;pointer-events:none;display:flex;gap:8px;align-items:center;text-align:center}
+#frame-cue b{font-size:1.5em}#frame-cue[data-tone=pass]{background:#086744}#frame-cue[data-tone=warn]{background:#724713}
+#pass-list{padding-left:1.5em;max-height:14em;overflow:auto}#pass-list li{margin:5px 0}
+#score-status.match{font-size:1.5em;font-weight:750}
+.preview img{width:100%;height:100%;object-fit:contain;display:block}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}.fields label:last-child{grid-column:1/-1}
 label{display:grid;gap:4px;font-size:.88rem;font-weight:650}input,select,button{font:inherit;color:inherit}
 input,select{width:100%;min-width:0;border:1px solid #b6c8d8;border-radius:8px;background:#fff;padding:8px 10px}
@@ -78,7 +84,11 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
 <div class="split" id="camera-page" hidden>
   <section class="card" aria-label="Live preview">
     <div class="row between"><h2>Live preview</h2><span class="hint" id="camera-status" role="status">Camera in standby</span></div>
-    <div class="preview"><span id="camera-placeholder">Start to open the camera</span><img id="live" alt="Live camera preview" hidden></div>
+    <details class="orientation"><summary>Preview orientation · <span id="view-angle">0°</span></summary>
+      <div class="row"><button type="button" class="secondary" id="turn-left">↶ 90°</button><button type="button" class="secondary" id="turn-right">↷ 90°</button><button type="button" class="secondary" id="mirror-view" aria-pressed="false">Mirror left/right</button><button type="button" class="secondary" id="reset-view">Reset</button></div>
+      <p class="hint">Move your hand up and rotate until it moves up on screen. Then move left and mirror if needed.</p></details>
+    <div class="preview" id="live-stage"><span id="camera-placeholder">Start to open the camera</span><img id="live" alt="Live camera preview" hidden>
+      <div id="frame-cue" hidden><b id="cue-symbol" aria-hidden="true"></b><span id="cue-text" role="status"></span></div></div>
     <p class="hint">Face your palm toward the camera. The green outline marks the detected palm region.</p>
     <section class="diagnostics" id="capture-reference" hidden aria-labelledby="reference-title">
       <div class="row between"><h2 id="reference-title">Live ROI guidance</h2><span class="hint" id="model-status"></span></div>
@@ -118,6 +128,7 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
         <button type="button" class="secondary" id="stop" hidden>Pause capture</button>
         <button type="button" class="secondary" id="refill" hidden>Resume capture</button>
         <button type="button" class="secondary" id="cancel" hidden>Cancel session</button>
+        <button type="button" class="secondary" id="save-review" hidden>Save batch for review</button>
         <button type="button" class="secondary" id="recover" hidden>Recover session</button>
       </div>
     </form>
@@ -151,6 +162,7 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
       <p id="match-detail" class="hint"></p>
       <img id="match-photo" alt="Enrolled palm ROI of the best candidate" hidden>
     </div>
+    <section aria-label="Pass history"><h2>Passes this visit</h2><p id="pass-empty" class="hint">Confirmed passes appear here until you reload.</p><ol id="pass-list"></ol></section>
   </section>
 </div>
 <section class="card review" id="station-review" hidden>
@@ -212,7 +224,7 @@ const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
 async function request(path, body, binary = false) {
   const reply = await fetch(path, {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(body), cache:'no-store', signal:AbortSignal.timeout(12000)
+    body: JSON.stringify(body), cache:'no-store', signal:AbortSignal.timeout(path === station+'save-review' ? 120000 : 12000)
   });
   if (!reply.ok) {
     const data = await reply.json().catch(() => ({}));
@@ -221,11 +233,97 @@ async function request(path, body, binary = false) {
   return binary ? reply.blob() : reply.json();
 }
 
-let previewUrl;
+let previewUrl, guideFrame;
+const viewKey = 'fypPalmPreviewOrientation';
+let turns = 0, mirrored = false;
+function readOrientation() {
+  try {
+    const value = JSON.parse(localStorage.getItem(viewKey));
+    turns = Number.isInteger(value?.turns) && value.turns >= 0 && value.turns < 4 ? value.turns : 0;
+    mirrored = value?.mirrored === true;
+  } catch (_) {}
+}
+function orient(x,y) {
+  for (let i=0;i<turns;i++) [x,y]=[-y,x];
+  return [mirrored ? -x : x,y];
+}
+function applyOrientation() {
+  $('live').style.transform = 'scaleX('+(mirrored?-1:1)+') rotate('+turns*90+'deg) scale('+(turns % 2 ? 0.75 : 1)+')';
+  $('view-angle').textContent = turns*90+'°'+(mirrored?' · mirrored':'');
+  $('mirror-view').setAttribute('aria-pressed',String(mirrored));
+  drawCue();
+}
+function setOrientation(delta,mirror,reset=false) {
+  turns = reset ? 0 : (turns+(mirrored?-delta:delta)+4)%4;
+  mirrored = reset ? false : mirror ? !mirrored : mirrored;
+  try { localStorage.setItem(viewKey, JSON.stringify({turns,mirrored})); } catch (_) {}
+  applyOrientation();
+}
+$('turn-left').onclick=()=>setOrientation(-1,false);
+$('turn-right').onclick=()=>setOrientation(1,false);
+$('mirror-view').onclick=()=>setOrientation(0,true);
+$('reset-view').onclick=()=>setOrientation(0,false,true);
+window.addEventListener('storage',e=>{if(e.key===viewKey){readOrientation();applyOrientation();}});
+const zh = (navigator.languages || [navigator.language]).some(l => /^zh\b/i.test(l));
+const tr = (en,cn) => zh ? cn : en;
+function drawCue() {
+  const badge=$('frame-cue'), g=guideFrame;
+  badge.hidden=!g || !cameraOpen || $('live').hidden;
+  if (badge.hidden) return;
+  const box=g.box?.map(([x,y])=>orient(x-.5,y-.5)) || [];
+  const xs=box.map(p=>p[0]), ys=box.map(p=>p[1]);
+  const cx=box.length?(Math.min(...xs)+Math.max(...xs))/2:0;
+  const cy=box.length?(Math.min(...ys)+Math.max(...ys))/2:0;
+  const dir = (p,coords) => Math.abs(p)>.12 && coords.some(v=>Math.sign(p)*v>.475) ? -Math.sign(p):0;
+  const dx=dir(cx,xs), dy=dir(cy,ys);
+  const decision=page==='/gate' && g.run!=null && g.run===lastVerification?.quality_run ? lastVerification : null;
+  let icon='◎', msg, tone='warn';
+  if (decision?.decision==='MATCH') {
+    icon='✓';msg=decision.best_match.display_name+' · '+tr('Passed. Remove your palm.','已通过，请移开手掌');tone='pass';
+  } else if (decision?.decision==='CONFIRMING') {
+    icon='1/2';msg=tr('Hold still to confirm','保持不动，正在确认');
+  } else if (g.reason==='roi_blurry' || g.reason==='roi_settling') {
+    msg=g.reason==='roi_blurry'?tr('Creases look soft. Hold still for focus.','掌纹模糊，保持不动等对焦'):tr('The box moved. Hold this position.','定位框移动了，请保持不动');
+  } else if (g.reason==='roi_low_contrast' || g.reason==='roi_exposure'){
+    icon='☀';msg=g.reason==='roi_low_contrast'?tr('Low contrast. Adjust the light angle.','对比度偏低，调整补光角度'):tr('Exposure clipped. Adjust the light.','曝光超出范围，请调整补光');
+  } else if (g.reason && (dx || dy)) {
+    const i=(dy+1)*3+dx+1;
+    icon=['↖','↑','↗','←','','→','↙','↓','↘'][i];
+    msg=tr('Move a little '+['up-left','up','up-right','left','','right','down-left','down','down-right'][i],
+      '向'+['左上','上','右上','左','','右','左下','下','右下'][i]+'移一点')+' · '+tr('crop near edge','取景靠边');
+  } else if (g.reason) {
+    const reasons={
+      roi_background:tr('Background in the box. Show the palm center.','框内有大片背景，请将掌心对准镜头'),
+      invalid_original_geometry:tr('Incomplete palm box. Move back slightly.','掌心框不完整，请稍微退后'),
+      fpn_frame_stale:tr('Waiting for a fresh frame','正在等待新的摄像头画面'),
+      low_chart_confidence:tr('Palm not located. Show one open palm.','未可靠定位，请把一只手掌展开入镜'),
+      constant_native_gray:tr('No crease detail. Adjust light and distance.','画面没有可辨掌纹，请调整补光和距离')};
+    msg=reasons[g.reason]||tr('No usable crop. Reposition your palm.','本帧无法提取有效掌心，请重新放手');
+  } else if (page==='/enroll' && ['NEAR_DUPLICATE','SHARPER_DUPLICATE'].includes(review?.last_rejection)){
+    icon='↻';msg=tr('Pose already captured. Tilt your palm slightly.','这个姿势已采过，轻轻转一下手掌');
+  } else {
+    icon='◎';msg=page==='/gate'?tr('Hold still for comparison','保持不动，正在比对'):tr('Palm located. Hold steady.','已定位掌心，保持平稳');tone='ok';
+  }
+  if (page === '/enroll' && g.reason && g.reason !== 'fpn_frame_stale') {
+    msg += ' · '+(g.review_usable ? tr('Review only','仅可复查') : tr('Frame skipped','本帧跳过'));
+  }
+  $('cue-symbol').textContent=icon;
+  if ($('cue-text').textContent!==msg) $('cue-text').textContent=msg;
+  badge.dataset.tone=tone;
+  const stage=$('live-stage'), w=stage.clientWidth, h=stage.clientHeight;
+  const x=(.5+cx*(turns%2?9/16:1))*w, y=box.length?(.5+Math.min(...ys))*h:h*.9;
+  const half=badge.offsetWidth/2+3;
+  badge.style.left=Math.max(half,Math.min(w-half,x))+'px';
+  const bottom = box.length ? y + badge.offsetHeight + 4 : y;
+  badge.style.top=Math.max(badge.offsetHeight+4,Math.min(h-4,bottom))+'px';
+}
+readOrientation();applyOrientation();
+window.addEventListener('resize',drawCue);
 async function preview() {
   try {
     if (document.hidden) return;
     if (!cameraOpen) {
+      guideFrame=null;drawCue();
       $('live').hidden = true;
       $('live').removeAttribute('src');
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -237,13 +335,17 @@ async function preview() {
     const r = await fetch('/frame.jpg', {cache:'no-store', signal:AbortSignal.timeout(4000)});
     if (!r.ok) throw Error();
     const next = URL.createObjectURL(await r.blob());
+    const guide = JSON.parse(r.headers.get("X-Palm-Guide") || "null");
     $('live').src = next;
     $('live').hidden = false;
     $('camera-placeholder').hidden = true;
+    guideFrame=guide;drawCue();
+    if (page === '/gate' && guide?.run != null) probeIfFresh(guide.id);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = next;
   } catch (_) {
     $('live').hidden = true;
+    guideFrame=null;drawCue();
     $('camera-placeholder').textContent = cameraOpen ? 'Waiting for preview' : 'Start to open the camera';
     $('camera-placeholder').hidden = false;
   } finally {
@@ -292,7 +394,7 @@ const cropAdvice = {
   roi_settling: 'The palm box moved. Hold this position for another frame.'
 };
 function renderReference(state) {
-  const metrics = palmReady ? state.capture_reference : null;
+  const metrics = liveReady && state?.roi_status_fresh ? state.capture_reference : null;
   const value = (n, digits = 1) => Number.isFinite(n) ? n.toFixed(digits) : '—';
   const size = values => values?.join(' × ') || '—';
   $('model-status').textContent = state?.backend === 'fpn-c-e10-frozen' ? 'FPN + C E10 online' : '';
@@ -442,7 +544,7 @@ function photoCard(sample, index, load, thumbnail, remove, saved = false) {
   const card = document.createElement('article');
   card.className = 'group';
   const heading = document.createElement('strong');
-  heading.textContent = 'Group ' + index;
+  heading.textContent = 'Group ' + index + (sample.review_reason ? ' · ' + (sample.review_reason==='valid'?'Quality passed':sample.review_reason.replace(/^roi_/, '').replaceAll('_',' ')) : '');
   const previews = document.createElement('div');
   previews.className = 'photo-types';
   for (const kind of Object.keys(names)) {
@@ -543,6 +645,10 @@ function controls() {
   const collecting = review?.state === 'collecting';
   const locked = busy || step || review?.inFlight;
   for (const field of fields) field.disabled = !!session || busy;
+  const count=review?.review_photo_count || 0;
+  $('save-review').hidden=!session || !count;
+  $('save-review').disabled=busy;
+  $('save-review').textContent='Save '+count+' for review';
   $('start').hidden = !!session;
   $('start').disabled = busy;
   $('stop').hidden = !session || !collecting || paused;
@@ -597,6 +703,7 @@ function applyReview(data) {
     msg = 'Paused · Eligible: ' + data.eligible_count + ' / ' + data.required + ' photos.';
     msg += data.minimumComplete && enough ? ' Keep capturing or select 10 photos.' : ' Select Resume capture to continue.';
   }
+  if (data.review_full) msg += ' Review buffer full. Save this batch to keep further samples.';
   if (data.archive_only) msg += ' This session adds photos and keeps the existing verification template.';
   $('capture-status').textContent = msg;
   const key = data.items.map(s => s.frame).join(',');
@@ -658,11 +765,15 @@ async function tick() {
   const token = session.token;
   try {
     if (review?.state === 'collecting' && liveReady && !review.preview_ms_remaining) {
-      step = request(enroll+'step',{token});
+      const requested = revision;
+      step = request(enroll+'step',{token,include_review:true,known_frames:knownFrames()});
       controls();
-      await step;
-    }
-    if (session?.token === token && !busy) await sync(token);
+      const data = await step;
+      if (session?.token === token && requested === revision && !busy) {
+        if (data.status === 'REVIEW') applyReview(data);
+        else await sync(token);
+      }
+    } else if (session?.token === token && !busy) await sync(token);
   } catch (_) {
     if (session?.token === token && !busy) {
       try { await sync(token); }
@@ -686,14 +797,19 @@ async function action(path, extra={}) {
   controls();
   const token = session.token;
   try {
-    if (path === station+'select' && step) {
-      $('capture-status').textContent = 'Wait for the current frame to finish before selecting 10 photos.';
+    if ((path === station+'select' || path === station+'save-review') && step) {
+      $('capture-status').textContent = 'Finishing the current frame…';
       await step.catch(() => {});
     }
     if (path === station+'select') {
       $('save-progress').setAttribute('aria-label','Selecting photos');
       $('save-progress').hidden = false;
       $('capture-status').textContent = 'Checking fine detail in the original photos and selecting 10.';
+    }
+    if (path === station+'save-review') {
+      $('save-progress').hidden = false;
+      $('save-progress').setAttribute('aria-label','Saving review photos');
+      $('capture-status').textContent = 'Saving review photos…';
     }
     if (saving) {
       remember({...session,saving:true});
@@ -702,7 +818,11 @@ async function action(path, extra={}) {
     }
     const known = path.startsWith(station) ? {known_frames:knownFrames()} : {};
     const data = await request(path,{token,...known,...extra});
-    if (path === enroll+'cancel') finish('This session has ended. You can capture again.');
+    if (path === station+'save-review') {
+      remember({...session,reviewSaveId:null});
+      await sync(token);
+      $('capture-status').textContent = 'Saved '+data.count+' review photos to the library. You can continue or end this session.';
+    } else if (path === enroll+'cancel') finish('This session has ended. You can capture again.');
     else if (saving) {
       const prefix = data.archive_only ? 'Added ' : 'Saved ';
       finish(prefix + captureTarget + ' photos. Open them in the library.');
@@ -713,7 +833,7 @@ async function action(path, extra={}) {
     if (saving || path === enroll+'cancel') paused = true;
     $('capture-status').textContent = error.message;
   } finally {
-    if (saving || path === station+'select') {
+    if (saving || path === station+'select' || path === station+'save-review') {
       $('save-progress').hidden = true;
       $('save-progress').setAttribute('aria-label','Saving selected photos');
     }
@@ -734,7 +854,7 @@ async function restore(start = false) {
     if (data.hand) {
       const settings = {user_id:data.user_id,display_name:data.display_name,hand:data.hand};
       fields.forEach(field => { field.value = settings[field.name]; });
-      remember({token:session.token,saving:session.saving});
+      remember({token:session.token,saving:session.saving,reviewSaveId:session.reviewSaveId});
     }
     await sync(session.token);
   } catch (error) {
@@ -762,6 +882,11 @@ $('stop').onclick = () => void action(station+'stop');
 $('select-photos').onclick = () => void action(station+'select');
 $('refill').onclick = () => void action(station+'refill');
 $('cancel').onclick = () => { if (confirm('Cancel this session and discard the unsaved photos?')) void action(enroll+'cancel'); };
+$('save-review').onclick = () => {
+  const requestId=session.reviewSaveId || newToken();
+  remember({...session,reviewSaveId:requestId});
+  void action(station+'save-review',{request_id:requestId});
+};
 $('save').onclick = () => {
   const hand = $('form').elements.hand.value;
   if (review?.kept && confirm('Confirm that all ' + review.kept + ' photos show the same person’s ' + handing(hand) + ', then save?')) {
@@ -770,6 +895,7 @@ $('save').onclick = () => {
 };
 
 let lastProbeFrame = null, verificationVersion = 0;
+let loggedPresentation=false, missingSince=null, firstMissingFrame=null;
 let verifying = false, nextProbeAt = 0, matchImageUrl, matchImageKey;
 let gateToken, gateStarting = false, nextKeepalive = 0;
 const gateCamera = '/api/fpn/camera';
@@ -840,7 +966,7 @@ function resetVerification(message) {
   $('score-mark').hidden = true;
   $('best-match').hidden = true;
   clearMatchPhoto();
-  scoreStatus(message);
+  drawCue();scoreStatus(message);
 }
 function clearMatchPhoto() {
   $('match-photo').hidden = true;
@@ -864,7 +990,7 @@ function renderScore(data) {
     (gap > 0 ? 'Above threshold by ' : 'Below threshold by ') + Math.abs(gap).toFixed(4);
   if (data.tied_top) scoreStatus('Tied highest score · Reposition your palm and try again', 'below');
   else if (data.decision === 'CONFIRMING') scoreStatus('Hold still to confirm the same palm on a second frame');
-  else if (data.decision === 'MATCH') scoreStatus('Match', 'match');
+  else if (data.decision === 'MATCH') scoreStatus(tr('✓ Passed · Remove your palm','✓ 已通过 · 请移开手掌'), 'match');
   else scoreStatus('No match', 'below');
 }
 function renderVerification(data, version) {
@@ -873,9 +999,15 @@ function renderVerification(data, version) {
   const match = data.decision === 'MATCH' ? data.best_match : null;
   $('best-match').hidden = !match;
   if (!match) {
-    clearMatchPhoto();
+    drawCue();clearMatchPhoto();
     return;
   }
+  if (!loggedPresentation) {
+    const item=document.createElement('li');
+    item.textContent=new Date().toLocaleTimeString()+' · '+match.display_name+' · '+handing(match.hand);
+    $('pass-list').prepend(item);$('pass-empty').hidden=true;loggedPresentation=true;
+  }
+  drawCue();
   $('match-name').textContent = match.display_name;
   $('match-detail').textContent = [match.user_id, match.hand && handing(match.hand)].filter(Boolean).join(' · ');
   const key = match.archive_id ? match.archive_id + ':' + match.sample_index : null;
@@ -901,8 +1033,9 @@ async function verifyPalm() {
     if (thresholdOverride !== null) body.threshold = thresholdOverride;
     const data = await request('/api/fpn/verify',body);
     if (version !== verificationVersion) return;
+    lastProbeFrame = Math.max(lastProbeFrame ?? -1, data.frame_id);
     renderVerification(data, version);
-    nextProbeAt = performance.now() + (data.decision === 'CONFIRMING' ? 100 : 900);
+    nextProbeAt = performance.now() + (data.decision === 'CONFIRMING' ? 0 : 900);
   } catch (error) {
     if (version !== verificationVersion) return;
     resetVerification((error.status ? error.message : 'Could not complete the comparison.') + ' Retrying automatically.');
@@ -933,6 +1066,15 @@ function updateVerification(state) {
     }).catch(() => {});
   }
   $('verify-run-state').textContent = !liveReady ? 'Waiting for camera' : palmReady ? 'Comparing continuously' : 'Place your palm';
+  const absent=liveReady && state?.roi_status_fresh && state.roi_reason==='low_chart_confidence';
+  if (!absent) {
+    missingSince=firstMissingFrame=null;
+  } else if (missingSince===null) {
+    missingSince=now;
+    firstMissingFrame=state.processed_frame_id;
+  } else if (now-missingSince>=900 && state.processed_frame_id>firstMissingFrame) {
+    loggedPresentation=false;
+  }
   if (!palmReady) {
     resetVerification(liveReady ? cropAdvice[state?.roi_reason] || 'Place your palm fully in view.' : 'Waiting for camera');
     return;
@@ -940,20 +1082,18 @@ function updateVerification(state) {
   if (lastVerification && lastVerification.quality_run !== state.quality_run) {
     resetVerification('Palm position changed. Hold still.');
   }
-  if (verifying || now < nextProbeAt) return;
-  const frame = state.processed_frame_id;
-  if (!Number.isInteger(frame)) return;
-  if (lastProbeFrame === null) {
-    lastProbeFrame = frame;
-    if (!lastVerification) scoreStatus('Palm detected. Hold still');
-  } else if (frame > lastProbeFrame) {
-    lastProbeFrame = frame;
-    void verifyPalm();
-  }
+  probeIfFresh(state.processed_frame_id);
+}
+function probeIfFresh(frame) {
+  if (!gateToken || gateStarting || verifying || !cameraOpen || performance.now() < nextProbeAt) return;
+  if (!Number.isInteger(frame) || frame <= (lastProbeFrame ?? -1)) return;
+  lastProbeFrame = frame;
+  void verifyPalm();
 }
 $('verify-start').onclick = async () => {
   if (gateStarting || gateToken) return;
   const token = newToken();
+  loggedPresentation=false;missingSince=firstMissingFrame=null;
   gateToken = token;
   gateStarting = true;
   resetVerification('Opening camera');
@@ -1063,7 +1203,7 @@ async function library() {
       details.dataset.archive = archive.id;
       const identity = archive.display_name === archive.participant ? archive.participant :
         archive.display_name + ' · ' + archive.participant;
-      label.textContent = identity + ' · ' + handing(archive.hand) + ' · ' +
+      label.textContent = (archive.review_only?'Review batch · ':'') + identity + ' · ' + handing(archive.hand) + ' · ' +
         new Date(archive.saved).toLocaleString() + ' · ' + archive.samples.length + ' photos';
       details.append(label);
       details.ontoggle = () => {

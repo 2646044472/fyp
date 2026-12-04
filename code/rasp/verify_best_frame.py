@@ -62,6 +62,24 @@ for frames in ([frame(2,1.1,0)], [frame(2,1.1,90,False)], [frame(2,.9,90)]):
     except Failure:
         pass
 
+# A ready-frame station can consume a qualified exposure from this window
+# immediately, even when the camera already has a newer, unprocessed image.
+f = FakeFeed([])
+f.latest = N(frame_id=2)
+assert b.select_frame(f, strict, Failure, clock=lambda:f.now, sample_window=0,
+                      window_start=.9)[2]["capture_frame_id"] == 1
+for floor, consumed in ((.9, 1), (.96, -1), (-5., -1)):
+    f = FakeFeed([])
+    if floor < 0:
+        f.now = 3
+    try:
+        b.select_frame(f, strict, Failure, clock=lambda:f.now, sample_window=0,
+                       window_start=floor, consumed_id=consumed)
+    except Failure:
+        pass
+    else:
+        raise AssertionError("Repeated, pre-window or expired exposure admitted")
+
 class Flow:
     def enrollment_step(self, *args, **kwargs):
         return flow.enrollment_quality_issue({"sharpness": .7, "contrast": 8})
