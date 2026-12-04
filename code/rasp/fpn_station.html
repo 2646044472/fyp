@@ -121,6 +121,7 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
         <button type="button" class="secondary" id="recover" hidden>Recover session</button>
       </div>
     </form>
+    <progress id="save-progress" aria-label="Saving selected photos" style="width:100%; margin-top:12px" hidden></progress>
     <p class="status" id="capture-status" role="status">Choose a hand and capture for at least 60 seconds before selecting photos.</p>
     <section class="diagnostics" id="capture-feedback" hidden aria-label="Capture diagnostics">
       <h2>Current frame</h2><p id="frame-feedback" class="hint"></p>
@@ -660,6 +661,7 @@ async function tick() {
 }
 async function action(path, extra={}) {
   if (!session || busy) return;
+  const saving = path === enroll+'commit';
   busy = true;
   revision++;
   clearTimeout(timer);
@@ -671,19 +673,24 @@ async function action(path, extra={}) {
       await step.catch(() => {});
     }
     if (path === station+'select') $('capture-status').textContent = 'Selecting 10 photos based on sharpness, lighting and angle.';
-    if (path === enroll+'commit') remember({...session,saving:true});
+    if (saving) {
+      remember({...session,saving:true});
+      $('save-progress').hidden = false;
+      $('capture-status').textContent = 'Saving selected photos…';
+    }
     const data = await request(path,{token,...extra});
     if (path === enroll+'cancel') finish('This session has ended. You can capture again.');
-    else if (path === enroll+'commit') {
+    else if (saving) {
       const prefix = data.archive_only ? 'Added ' : 'Saved ';
       finish(prefix + captureTarget + ' photos. Open them in the library.');
     }
     else if (data.status === 'REVIEW') applyReview(data);
     else await sync(token);
   } catch (error) {
-    if (path === enroll+'commit' || path === enroll+'cancel') paused = true;
+    if (saving || path === enroll+'cancel') paused = true;
     $('capture-status').textContent = error.message;
   } finally {
+    if (saving) $('save-progress').hidden = true;
     busy = false;
     controls();
     schedule();

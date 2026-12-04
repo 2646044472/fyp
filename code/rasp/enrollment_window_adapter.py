@@ -151,7 +151,8 @@ def sync_continuous(s, window, now, *, stop, select):
             raise ValueError("Capture for at least 60 seconds and collect 10 distinct candidates.")
         from enrollment_final_rank import rank_final
 
-        chosen = rank_final(window, chosen, s["station_payloads"])
+        chosen = rank_final(window, chosen, s["station_payloads"],
+                            template_count=s.get("station_template_count", 5))
         retain(s, chosen)
         s["selection_mode"] = "bounded_best_frame_set"
         s["station_window"] = None

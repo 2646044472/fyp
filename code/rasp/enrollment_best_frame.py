@@ -164,6 +164,7 @@ def install(app):
                     ses["station_continuous"] = getattr(self, "station_continuous", False)
                     ses["station_preview_seconds"] = getattr(self, "station_preview_seconds", 0)
                     ses["station_target_count"] = getattr(self, "station_target_count", 5)
+                    ses["station_template_count"] = getattr(self, "station_template_count", 5)
                     result["required"] = ses["station_target_count"]
                     initialize(ses) # Idempotent retries do not reset the deadline.
             return result

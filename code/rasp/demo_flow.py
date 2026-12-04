@@ -552,6 +552,9 @@ class DemoFlow:
                                 candidate_roi_image=encoded_roi, retry_after_ms=500)
             return finish_selection(candidate_pool, fallback_ready)
 
+    def _prepare_enrollment_template(self, session, template_count):
+        return getattr(self.store, "batch_features", np.stack)(session["features"][:template_count])
+
     @stage
     def enrollment_commit(self, token: str, confirm_hand: str) -> dict[str, Any]:
         with self.lock:
@@ -572,7 +575,9 @@ class DemoFlow:
             if self.store.exists(user_id) != expected_existing or self.payments.user_exists(user_id) != expected_existing:
                 raise ValueError("Account status changed during enrollment. Start again.")
             template_count = getattr(self, "station_template_count", target)
-            batch = getattr(self.store, 'batch_features', np.stack)(session["features"][:template_count])
+            batch = None
+            if not archive_only or self.enrollment_archive_root is None:
+                batch = self._prepare_enrollment_template(session, template_count)
             metadata = {
                 "user": user_id, "display_name": display_name, "algorithm": self.algorithm.name,
                 "capture_profile": self.capture_profile, "samples": template_count, "source": self.capture_source,

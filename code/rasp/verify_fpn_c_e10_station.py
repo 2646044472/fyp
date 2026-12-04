@@ -16,10 +16,28 @@ import numpy as np
 from PIL import Image
 
 import fpn_c_e10_station as sut
+from enrollment_final_rank import order_for_template
 from palm_app import debug_ui as camera_contract
+from ranked_window import Candidate
+
+
+def check_template_selection():
+    # A sharp burst from one pose shouldn't occupy all five template slots.
+    positions = [(.50 + i * .002, .50) for i in range(5)]
+    positions += [(.45, .50), (.55, .50), (.50, .45), (.50, .55), (.60, .50)]
+    candidates = [Candidate(i, float(i), 1., 1., x, y, .35, 0., (1., 0., -1.))
+                  for i, (x, y) in enumerate(positions)]
+    quality = {i: .9 if i < 5 else .86 for i in range(9)}
+    quality[9] = .05
+    ordered = order_for_template(candidates, quality, 5)
+    assert set(ordered) == set(candidates)
+    assert sum(5 <= item.frame_id < 9 for item in ordered[:5]) >= 2
+    assert all(item.frame_id != 9 for item in ordered[:5])
+    assert ordered == order_for_template(list(reversed(candidates)), quality, 5)
 
 
 def main():
+    check_template_selection()
     def image_for(frame_id):
         # The production best-frame selector repeatedly finds the same sharp
         # pixels when a short test loop recycles them. A unique, reproducible
@@ -28,11 +46,16 @@ def main():
         return Image.fromarray(rng.integers(0, 256, (160, 192, 3), dtype=np.uint8))
 
     frame_class = camera_contract.CapturedFrame
+    encoded_batches = []
+
+    def encode_batch(model, crops, *, device):
+        encoded_batches.append(len(crops))
+        return np.pad(np.asarray(crops[:, 0, :], dtype=np.float32) + 1., ((0, 0), (0, 384)))
+
     backend = SimpleNamespace(
         crop_gray=lambda m, arr, *, device: (
             arr[:128, :128, 0].copy(), "valid", np.array(((0, 0), (128, 0), (128, 128), (0, 128)), dtype=float)),
-        encode_c=lambda m, arr, *, device: np.pad(
-            np.asarray(arr[:, 0, :], dtype=np.float32) + 1., ((0, 0), (0, 384))),
+        encode_c=encode_batch,
     )
 
     # The FPN route must discard a geometrically valid but stale crop.
@@ -94,6 +117,7 @@ def main():
             page = sut.render_enrollment()
             assert "FPN + C E10" in page and "at least 60 seconds" in page and "station-review" in page
             assert 'id="save" hidden' in page and 'id="verify-start"' in page
+            assert 'id="save-progress"' in page
             assert 'aria-current=page>② Palm verification' in sut.render_enrollment("/gate")
             assert 'aria-current=page>① Palm enrollment' in page
             library = sut.render_enrollment("/collect")
@@ -167,12 +191,19 @@ def main():
                     http("/api/demo/enroll/step", t)
                 assert http("/api/station/enroll-select", t)["kept"] == sut.CAPTURE_COUNT
                 http("/api/demo/enroll/commit", dict(t, confirm_hand="right"), status=400)
+                assert not encoded_batches, "Preview, capture, review and failed confirmation must not embed photos"
                 result = http("/api/demo/enroll/commit", dict(t, confirm_hand="left"))
+                assert encoded_batches == [sut.TEMPLATE_COUNT]
                 assert "token" not in result and "balance_cents" not in result
                 data, meta = app.demo.store.load("synthetic")
                 assert meta["algorithm"] == sut.PIPELINE and meta["matcher_runtime_identity"] == identity
                 assert data.shape == (sut.TEMPLATE_COUNT, 512)
                 archive = result["enrollment_archive_id"]
+                archive_path = root / "enrollment_pairs" / archive
+                chosen = json.loads((archive_path / "manifest.json").read_text(encoding="utf-8"))["samples"]
+                expected = np.stack([np.asarray(Image.open(archive_path / sample["roi"]))[0]
+                                     for sample in chosen[:sut.TEMPLATE_COUNT]]).astype(np.float32) + 1.
+                np.testing.assert_array_equal(data[:, :128], expected)
                 assert len(http("/api/library/list", {})["archives"][0]["samples"]) == sut.CAPTURE_COUNT
                 assert Image.open(io.BytesIO(http("/api/library/image",
                     {"archive": archive, "index": sut.CAPTURE_COUNT, "kind": "model"}))).size == (128, 128)

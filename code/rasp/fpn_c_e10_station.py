@@ -311,7 +311,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
         allow_repeat_capture = True
         archive_native_roi = True
 
-        def __init__(self, capture_profile, candidate):
+        def __init__(self, capture_profile, candidate, encode_rois):
             self.algorithm = SimpleNamespace(name=PIPELINE)
             self.gallery = SimpleNamespace(required_metadata=required)
             self.runtime_identity = identity
@@ -323,6 +323,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             self.lock = threading.Lock()
             self.enrollment_capture_lock = threading.Lock()
             self.enrollment_candidate = candidate
+            self.encode_rois = encode_rois
             self.pending = {}
             self.enrollment_session = None
             self.enrollment_request_states = {}
@@ -336,6 +337,9 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
         def identify(self):
             raise ValueError("No verification decision is available.")
 
+        def _prepare_enrollment_template(self, session, template_count):
+            return self.encode_rois(np.stack(session["rois"][:template_count]))
+
     class ShadowApp:
         def __init__(self, feed=None, *, create_feed=None, native_size=None):
             self.power = CameraPower(create_feed, on_idle=self.pause_camera)
@@ -348,7 +352,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             self.template_cache = {}
             self.last_probe_frame = -1
             profile = feed.capture_profile if feed is not None else "camera-off"
-            self.demo = ShadowFlow(profile, lambda: self.capture_demo_feature(enrollment=True, include_candidate=True))
+            self.demo = ShadowFlow(profile, lambda: self.capture_demo_feature(enrollment=True, include_candidate=True),
+                                   self.encode_rois)
             self.demo.station_preview_seconds = 5 if self.managed_camera else 0
 
         @property
@@ -431,12 +436,12 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             if original_size is not None:
                 status["original_capture_size"] = list(original_size)
             return status
-        def encode(self, crop):
+        def encode_rois(self, crops):
             with self.encode_lock:
-                feature = np.asarray(backend.encode_c(c_model, crop[None], device="cpu"))
-            if feature.shape != (1, 512) or feature.dtype != np.float32 or not np.isfinite(feature).all():
+                feature = np.asarray(backend.encode_c(c_model, crops, device="cpu"))
+            if feature.shape != (len(crops), 512) or feature.dtype != np.float32 or not np.isfinite(feature).all():
                 raise ValueError("FPN+C did not produce a usable embedding.")
-            return feature[0].copy()
+            return feature
         def capture_demo_feature(self, *, enrollment, include_candidate):
             camera = self.camera
             if not enrollment or not include_candidate or camera is None:
@@ -451,8 +456,9 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             from PIL import Image
             Image.fromarray(crop).save(out, "PNG")
             tags = {"roi_quad": quad, "frame_size": full.size, "capture_frame_id": snapshot["capture_frame_id"],
-                    "capture_kind": CAPTURE_SOURCE, "localization_reused": True, "feature_deferred": True}
-            return (lambda: self.encode(crop), base64.b64encode(out.getvalue()).decode("ascii"),
+                    "capture_kind": CAPTURE_SOURCE, "localization_reused": True}
+            # The station ranks pixels and geometry. It embeds only the final template photos.
+            return (None, base64.b64encode(out.getvalue()).decode("ascii"),
                     PIPELINE, snapshot["processed_roi_quality"], crop, tags)
         def check_score(self, *, verify=False, token=None, threshold=None):
             if not self.score_lock.acquire(blocking=False):
@@ -476,7 +482,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                         raise VerificationUnavailable("No new usable palm region yet. Face your palm toward the camera and hold still.")
                     self.last_probe_frame = frame.captured.frame_id
                     roi = frame.roi.copy()
-                feature = self.encode(roi)
+                feature = self.encode_rois(roi[None])[0]
                 with self.demo.lock:
                     if active_enrollment(self.demo):
                         raise VerificationUnavailable("Capture is in progress. Save or cancel the current session first.")
@@ -709,6 +715,7 @@ def main(argv=None):
         cv2.setNumThreads(1)
         config = parse_manifest(args.manifest)
         fpn, c = load_pipeline(config, backend)
+        fpn.to(memory_format=torch.channels_last)
         identity = identify_namespace(config)
         with open_workspace(args.runtime, identity):
             # Bind first; no camera race if an existing process owns this port.
