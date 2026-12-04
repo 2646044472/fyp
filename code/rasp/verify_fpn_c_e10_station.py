@@ -16,7 +16,8 @@ import numpy as np
 from PIL import Image
 
 import fpn_c_e10_station as sut
-from enrollment_final_rank import order_for_template
+from enrollment_final_rank import image_quality, order_for_template
+from enrollment_archive import review_detail_jpeg
 from palm_app import debug_ui as camera_contract
 from ranked_window import Candidate
 
@@ -36,8 +37,27 @@ def check_template_selection():
     assert ordered == order_for_template(list(reversed(candidates)), quality, 5)
 
 
+def check_native_detail():
+    # Two different originals whose 128px model input is identical.
+    rng = np.random.default_rng(16)
+    native = rng.integers(80, 180, (512, 512), dtype=np.uint8)
+    roi = cv2.resize(native, (128, 128), interpolation=cv2.INTER_AREA)
+    values = []
+    for pixels in (native, cv2.GaussianBlur(native, (0, 0), 4.)):
+        out = io.BytesIO()
+        Image.fromarray(pixels).save(out, "JPEG", quality=92)
+        photo = SimpleNamespace(roi_quad=np.float32(((32,32),(480,32),(480,480),(32,480))),
+                                frame_size=(512,512), payload={"roi":roi, "station_native_original":True,
+                                "station_original_jpeg":out.getvalue()})
+        values.append(image_quality(photo, None))
+        with Image.open(io.BytesIO(review_detail_jpeg(photo))) as preview:
+            assert preview.size == (384,384)
+    assert values[0][:3] == values[1][:3] and values[0][3] > values[1][3]
+
+
 def main():
     check_template_selection()
+    check_native_detail()
     def image_for(frame_id):
         # The production best-frame selector repeatedly finds the same sharp
         # pixels when a short test loop recycles them. A unique, reproducible
@@ -200,6 +220,13 @@ def main():
                     exposure.save(expected, "JPEG", quality=87)
                     assert base64.b64decode(item["rgb"]) == expected.getvalue()
                     assert np.array_equal(frame, np.asarray(roi))
+                known = [item["frame"] for item in result["items"]]
+                compact = http("/api/station/enroll-review", dict(t, known_frames=known))
+                assert compact["items"] == [{"frame": i} for i in known]
+                assert len(json.dumps(compact)) * 10 < len(json.dumps(result))
+                partial = http("/api/station/enroll-review", dict(t, known_frames=known[1:]))
+                assert partial["items"][0] == result["items"][0]
+                assert partial["items"][1:] == compact["items"][1:]
                 drop = result["items"][0]["frame"]
                 after_remove = http("/api/station/enroll-remove", dict(t, frame=drop))
                 previous_ids = {item["frame"] for item in result["items"]}

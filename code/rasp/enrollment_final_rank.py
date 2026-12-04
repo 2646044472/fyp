@@ -7,6 +7,16 @@ from statistics import median
 from ranked_window import coverage, refine_set, select_set
 
 
+def patch_detail(np, cv, gray):
+    """Median fine detail across 16 interior patches of a 128px or 256px square."""
+    side = gray.shape[0]
+    margin = side // 16
+    smooth = cv.GaussianBlur(gray.astype(np.float32), (3, 3), 0)
+    energy = np.abs(cv.Laplacian(smooth, cv.CV_32F))[margin:-margin, margin:-margin]
+    block = energy.shape[0] // 4
+    return float(np.median(energy.reshape(4, block, 4, block).mean(axis=(1, 3))))
+
+
 def image_quality(photo, candidate):
     import cv2
     import numpy as np
@@ -14,13 +24,15 @@ def image_quality(photo, candidate):
 
     roi = np.asarray(photo.payload["roi"])
     if roi.shape != (128, 128):
-        return candidate.sharpness, candidate.contrast, 1.0
-    smoothed = cv2.GaussianBlur(roi, (3, 3), 0)
-    laplacian = np.abs(cv2.Laplacian(smoothed, cv2.CV_32F))[8:-8, 8:-8]
-    # Use the median of 16 palm patches so a single strong edge, reflection
-    # or isolated noisy patch cannot win on its own.
-    patch_energy = laplacian.reshape(4, 28, 4, 28).mean(axis=(1, 3))
-    detail = float(np.median(patch_energy))
+        return candidate.sharpness, candidate.contrast, 1.0, None
+    detail = patch_detail(np, cv2, roi)
+    native_detail = None
+    if photo.payload.get("station_native_original"):
+        from enrollment_archive import review_detail_jpeg
+        with Image.open(BytesIO(review_detail_jpeg(photo))) as image:
+            if min(image.size) >= 256:
+                gray_preview = image.convert("L").resize((256, 256), Image.Resampling.BOX)
+                native_detail = patch_detail(np, cv2, np.asarray(gray_preview))
     low, high = np.percentile(roi, (10, 90))
     contrast = float(high - low)
     gray = float(np.median(roi))
@@ -42,7 +54,7 @@ def image_quality(photo, candidate):
         except (OSError, ValueError):
             pass  # Grayscale metrics remain available on older candidates.
     exposure = max(0., 1. - offset / 90. - 2. * (bright + dark))
-    return detail, contrast, exposure
+    return detail, contrast, exposure, native_detail
 
 
 def order_for_template(chosen, quality, template_count):
@@ -77,12 +89,15 @@ def rank_final(window, picked, payloads, *, template_count=5):
         measured[c.frame_id] = cached
     ref_detail = max(1e-6, median(values[0] for values in measured.values()))
     ref_contrast = max(1e-6, median(values[1] for values in measured.values()))
+    native = [v[3] for v in measured.values() if v[3] is not None]
+    ref_native = max(1e-6, median(native)) if native else 1.
     quality = {}
     for c in candidates:
-        detail, contrast, exposure = measured[c.frame_id]
+        detail, contrast, exposure, native_detail = measured[c.frame_id]
         detail = min(1., detail / (1.5 * ref_detail))
         contrast = min(1., contrast / (1.5 * ref_contrast))
-        quality[c.frame_id] = (.70 * detail + .30 * contrast) * (.35 + .65 * exposure)
+        clarity = detail if native_detail is None else .75 * detail + .25 * min(1., native_detail / (1.5 * ref_native))
+        quality[c.frame_id] = (.70 * clarity + .30 * contrast) * (.35 + .65 * exposure)
     alternative = select_set(window.pool, retained=window.retained, count=window.target_count, frame_quality=quality)
     chosen = refine_set(picked, candidates, quality, retained=window.retained, alternative=alternative)
     chosen = order_for_template(chosen, quality, template_count)

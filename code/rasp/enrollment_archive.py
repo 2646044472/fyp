@@ -2,6 +2,7 @@
 from base64 import b64decode
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -29,24 +30,40 @@ def sync_directory(path):
 
 def native_roi_png(candidate):
     """Rectify the selected quad directly from its camera JPEG at source density."""
-    return rectified_roi_png(candidate, candidate.payload["station_original_jpeg"])
+    crop = rectified_roi_image(candidate, candidate.payload["station_original_jpeg"])
+    out = BytesIO()
+    crop.save(out, "PNG")
+    return out.getvalue(), crop.size
 
 
-def rectified_roi_png(candidate, jpeg):
+def rectified_roi_image(candidate, jpeg, *, max_side=None):
     import cv2
     import numpy as np
 
     with Image.open(BytesIO(jpeg)) as image:
-        scale = np.asarray(image.size) / candidate.frame_size
+        quad = np.asarray(candidate.roi_quad)
+        corners = (quad + .5) * (np.asarray(image.size) / candidate.frame_size) - .5
+        sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+        width, height = (max(1, round(float(v))) for v in (sides[::2].mean(), sides[1::2].mean()))
+        if max_side is not None:
+            factor = min(1., max_side / max(width, height))
+            width, height = max(1, round(width * factor)), max(1, round(height * factor))
+            image.draft("RGB", tuple(max(1, math.ceil(dim * factor)) for dim in image.size))
+        corners = ((quad + .5) * (np.asarray(image.size) / candidate.frame_size) - .5).astype(np.float32)
         rgb = np.asarray(image.convert("RGB"))
-    corners = ((np.asarray(candidate.roi_quad) + .5) * scale - .5).astype(np.float32)
-    sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
-    width, height = (max(1, round(float(v))) for v in (sides[::2].mean(), sides[1::2].mean()))
     target = np.float32(((0, 0), (width, 0), (width, height), (0, height)))
     crop = cv2.warpPerspective(rgb, cv2.getPerspectiveTransform(corners, target), (width, height))
-    out = BytesIO()
-    Image.fromarray(crop).save(out, "PNG")
-    return out.getvalue(), (width, height)
+    return Image.fromarray(crop)
+
+
+def review_detail_jpeg(candidate):
+    cached = candidate.payload.get("station_detail_preview")
+    if cached is None:
+        crop = rectified_roi_image(candidate, candidate.payload["station_original_jpeg"], max_side=384)
+        out = BytesIO()
+        crop.save(out, "JPEG", quality=92)
+        cached = candidate.payload["station_detail_preview"] = out.getvalue()
+    return cached
 
 
 def save_enrollment(root, store, user_id, batch, metadata, session, *, update_template=True, include_native_roi=False):

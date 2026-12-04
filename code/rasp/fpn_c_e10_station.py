@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from fpn_c_e10_shadow import PIPELINE, ShadowFailure, load_pipeline, parse_manifest
 from station_camera_power import CameraPower
+from enrollment_final_rank import patch_detail
 
 GEOMETRY = "fpn-native-gray128-v1"
 MAX_FRAME_AGE = 1.2
@@ -121,9 +122,7 @@ def crop_quality_issue(np, cv, roi):
     border = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
     if any(stats[k, cv.CC_STAT_AREA] >= .10 * roi.size for k in border if k):
         return "roi_background"
-    smooth = cv.GaussianBlur(roi.astype(np.float32), (3, 3), 0)
-    energy = np.abs(cv.Laplacian(smooth, cv.CV_32F))[8:-8, 8:-8]
-    if np.median(energy.reshape(4, 28, 4, 28).mean(axis=(1, 3))) < .85:
+    if patch_detail(np, cv, roi) < .85:
         return "roi_blurry"
     return None
 
@@ -578,7 +577,7 @@ def build_handler(application, enrollment_html):
     from capture_station import send
     from enrollment_best_frame import ranking_status
     from enrollment_review import mutate, selected_photo
-    from enrollment_archive import native_roi_png, rectified_roi_png
+    from enrollment_archive import native_roi_png, review_detail_jpeg
     from station_library import ArchiveEditError, list_archives, archive_image, delete_archive, edit_archive
     from enrollment_window_adapter import start_refill
     from demo_flow import CaptureProcessingFailure
@@ -708,9 +707,8 @@ def build_handler(application, enrollment_html):
                         return self.image(candidate.payload["station_original_jpeg"], "image/jpeg")
                     if kind == "detail":
                         return self.image(native_roi_png(candidate)[0], "image/png")
-                    if kind == "detail-preview" and candidate.payload.get("station_review_rgb"):
-                        jpeg = base64.b64decode(candidate.payload["station_review_rgb"])
-                        return self.image(rectified_roi_png(candidate, jpeg)[0], "image/png")
+                    if kind == "detail-preview":
+                        return self.image(review_detail_jpeg(candidate), "image/jpeg")
                     raise ValueError("Unknown image type.")
                 if route.endswith("/start"):
                     result = flow.enrollment_start(str(data.get("user_id", "")),
@@ -730,8 +728,11 @@ def build_handler(application, enrollment_html):
                     frame = data.get("frame") if route.endswith("-remove") else None
                     if route.endswith("-remove") and type(frame) is not int:
                         raise ValueError("Select a photo from this enrollment session.")
+                    known = data.get("known_frames", [])
+                    if not isinstance(known, list) or len(known) > CAPTURE_COUNT or any(type(i) is not int for i in known):
+                        raise ValueError("Invalid review frame list.")
                     result = mutate(flow, token, frame, stop=route.endswith("-stop"),
-                                    select=route.endswith("-select"), geometry=True)
+                                    select=route.endswith("-select"), geometry=True, known_frames=known)
                 application.reconcile_capture(token)
                 return self.respond(result)
             except ArchiveEditError as error:

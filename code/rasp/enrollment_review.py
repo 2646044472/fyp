@@ -54,7 +54,7 @@ def promote_reserve(s):
         break
 
 
-def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=False):
+def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=False, known_frames=()):
     from enrollment_window_adapter import can_resume, capture_remaining, preview_remaining, sync_selection
     with flow.lock:
         s = flow.enrollment_session
@@ -91,12 +91,15 @@ def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=Fal
         # Do not enumerate a gallery. Before selection the base capture UI
         # displays progress; the review only shows chosen pairs and replacements.
         by_id = {c.frame_id: c for c in s["photo_candidates"]}
-        items = [{"frame": k, "rgb": by_id[k].payload.get("station_review_rgb"),
-                  "roi": by_id[k].payload.get("encoded_roi")} for k in selected if k in by_id]
-        if geometry:
-            for item in items:
-                photo = by_id[item["frame"]]
-                item.update(quad=photo.roi_quad.tolist(), size=list(photo.frame_size))
+        items = []
+        for k in selected:
+            photo = by_id[k]
+            item = {"frame": k}
+            if k not in known_frames:
+                item.update(rgb=photo.payload.get("station_review_rgb"), roi=photo.payload.get("encoded_roi"))
+                if geometry:
+                    item.update(quad=photo.roi_quad.tolist(), size=list(photo.frame_size))
+            items.append(item)
         return {"status": "REVIEW", "items": items, "kept": len(selected), "required": s.get("station_target_count", 5),
                 "preview_ms_remaining": math.ceil(1000 * preview_remaining(s)),
                 "preview_waiting_camera": bool(s.get("station_preview_seconds") and s.get("station_preview_until") is None),

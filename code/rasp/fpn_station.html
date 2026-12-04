@@ -567,7 +567,12 @@ function clock() {
   const seconds = deadline === null ? 60 : Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
   $('clock').textContent = String(Math.floor(seconds / 60)).padStart(2,'0') + ':' + String(seconds%60).padStart(2,'0');
 }
+function knownFrames() {
+  return review?.items.map(sample => sample.frame) || [];
+}
 function applyReview(data) {
+  const previous = new Map(review?.items.map(sample => [sample.frame, sample]));
+  data.items = data.items.map(sample => sample.rgb === undefined ? previous.get(sample.frame) : sample);
   review = data;
   const collecting = data.state === 'collecting';
   deadline = performance.now() + data.station_capture_ms_remaining;
@@ -602,7 +607,10 @@ function applyReview(data) {
       const load = kind => kind === 'model' ? Promise.resolve(png(sample.roi)) :
         request(station+'image', {token,frame:sample.frame,kind}, true);
       const thumbnail = kind => {
-        if (kind === 'detail') return load('detail-preview');
+        if (kind === 'detail') {
+          sample.detailPreview ??= load('detail-preview').catch(error => { delete sample.detailPreview; throw error; });
+          return sample.detailPreview;
+        }
         return Promise.resolve(kind === 'original' ? 'data:image/jpeg;base64,' + sample.rgb : png(sample.roi));
       };
       return photoCard(sample, i+1, load, thumbnail,
@@ -629,7 +637,7 @@ function finish(message) {
 }
 async function sync(token) {
   const requested = revision;
-  const data = await request(station+'review',{token});
+  const data = await request(station+'review',{token,known_frames:knownFrames()});
   if (session?.token !== token || requested !== revision) return;
   if (data.status === 'REVIEW') applyReview(data);
   else {
@@ -682,13 +690,18 @@ async function action(path, extra={}) {
       $('capture-status').textContent = 'Wait for the current frame to finish before selecting 10 photos.';
       await step.catch(() => {});
     }
-    if (path === station+'select') $('capture-status').textContent = 'Selecting 10 photos based on sharpness, lighting and angle.';
+    if (path === station+'select') {
+      $('save-progress').setAttribute('aria-label','Selecting photos');
+      $('save-progress').hidden = false;
+      $('capture-status').textContent = 'Checking fine detail in the original photos and selecting 10.';
+    }
     if (saving) {
       remember({...session,saving:true});
       $('save-progress').hidden = false;
       $('capture-status').textContent = 'Saving selected photos…';
     }
-    const data = await request(path,{token,...extra});
+    const known = path.startsWith(station) ? {known_frames:knownFrames()} : {};
+    const data = await request(path,{token,...known,...extra});
     if (path === enroll+'cancel') finish('This session has ended. You can capture again.');
     else if (saving) {
       const prefix = data.archive_only ? 'Added ' : 'Saved ';
@@ -700,7 +713,10 @@ async function action(path, extra={}) {
     if (saving || path === enroll+'cancel') paused = true;
     $('capture-status').textContent = error.message;
   } finally {
-    if (saving) $('save-progress').hidden = true;
+    if (saving || path === station+'select') {
+      $('save-progress').hidden = true;
+      $('save-progress').setAttribute('aria-label','Saving selected photos');
+    }
     busy = false;
     controls();
     schedule();
