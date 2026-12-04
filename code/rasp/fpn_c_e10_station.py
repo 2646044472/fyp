@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -107,11 +108,14 @@ def classify_frame(np, cv, backend, model, rgb, *, processed_age):
 
 def capture_reference(np, cv, roi, corners, size):
     """Descriptive measurements from the same exposure as the visible ROI."""
+    histogram = cv.calcHist([roi], [0], None, [256], [0, 256]).ravel()
+    cumulative = histogram.cumsum()
+    median_bins = np.searchsorted(cumulative, [(roi.size - 1) // 2, roi.size // 2], side="right")
     return {
         "roi_area_pct": round(100 * cv.contourArea(corners.astype(np.float32)) / math.prod(size), 1),
-        "median_gray": round(float(np.median(roi)), 1),
-        "dark_pct": round(100 * float(np.mean(roi <= 5)), 1),
-        "bright_pct": round(100 * float(np.mean(roi >= 250)), 1),
+        "median_gray": round(float(median_bins.mean()), 1),
+        "dark_pct": round(100 * (float(cumulative[5]) / roi.size), 1),
+        "bright_pct": round(100 * ((roi.size - float(cumulative[249])) / roi.size), 1),
     }
 
 
@@ -135,25 +139,54 @@ def read_uvc_controls(camera):
 def require_template(np, features, metadata, required):
     if any(metadata.get(key) != value for key, value in required.items()):
         raise ValueError("FPN+C template version mismatch. Re-enroll in a separate directory.")
-    if (features.shape != (TEMPLATE_COUNT, 512) or features.dtype != np.float32 or not np.isfinite(features).all()
-            or np.any(np.linalg.norm(features.astype(np.float64), axis=1) <= 0)):
+    if features.shape != (TEMPLATE_COUNT, 512) or features.dtype != np.float32 or not np.isfinite(features).all():
         raise ValueError("The FPN+C template is corrupt or incomplete.")
+    template = features.astype(np.float64)
+    lengths = np.linalg.norm(template, axis=1, keepdims=True)
+    if np.any(lengths <= 0):
+        raise ValueError("The FPN+C template is corrupt or incomplete.")
+    return template / lengths
 
 
-def score_gallery(np, probe, store, required, *, threshold=None):
+def template_revision(store, name):
+    """Detect replacements, edits, and removal before reusing a template."""
+    revision = []
+    for path in store.paths(name):
+        try:
+            info = path.stat()
+        except FileNotFoundError as error:
+            raise ValueError("The station template is incomplete.") from error
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("The station template is incomplete.")
+        revision.append((path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return tuple(revision)
+
+
+def score_gallery(np, probe, store, required, *, threshold=None, template_cache=None):
     vector = np.asarray(probe, dtype=np.float64)
     length = np.linalg.norm(vector)
     if vector.shape != (512,) or not np.isfinite(vector).all() or not math.isfinite(length) or length <= 0:
         raise ValueError("Invalid query embedding.")
     vector /= length
     scores = []
-    for name in store.list_template_ids():
-        if not store.exists(name):
-            raise ValueError("The station template is incomplete.")
-        features, metadata = store.load(name)
-        require_template(np, features, metadata, required)
-        template = features.astype(np.float64)
-        template /= np.linalg.norm(template, axis=1, keepdims=True)
+    names = store.list_template_ids()
+    if template_cache is not None:
+        for removed in template_cache.keys() - set(names):
+            del template_cache[removed]
+    for name in names:
+        revision = template_revision(store, name) if template_cache is not None else None
+        cached = template_cache.get(name) if template_cache is not None else None
+        if cached is not None and revision == cached[0] and required == cached[1]:
+            _, _, template, metadata = cached
+        else:
+            if template_cache is None and not store.exists(name):
+                raise ValueError("The station template is incomplete.")
+            features, metadata = store.load(name)
+            template = require_template(np, features, metadata, required)
+            if template_cache is not None:
+                if revision != template_revision(store, name):
+                    raise ValueError("The station template changed while being loaded.")
+                template_cache[name] = (revision, dict(required), template, metadata)
         similarities = template @ vector
         sample_index = int(np.argmax(similarities))
         a = similarities[sample_index]
@@ -312,6 +345,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             self.camera_controls = read_uvc_controls(getattr(feed, "uvc_camera", None))
             self.score_lock = threading.Lock()
             self.encode_lock = threading.Lock()
+            self.template_cache = {}
             self.last_probe_frame = -1
             profile = feed.capture_profile if feed is not None else "camera-off"
             self.demo = ShadowFlow(profile, lambda: self.capture_demo_feature(enrollment=True, include_candidate=True))
@@ -447,7 +481,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                     if active_enrollment(self.demo):
                         raise VerificationUnavailable("Capture is in progress. Save or cancel the current session first.")
                     return score_gallery(np, feature, self.demo.store, required,
-                                         threshold=(match_threshold if threshold is None else threshold) if verify else None)
+                                         threshold=(match_threshold if threshold is None else threshold) if verify else None,
+                                         template_cache=self.template_cache)
             finally:
                 self.score_lock.release()
 
