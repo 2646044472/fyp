@@ -137,6 +137,30 @@ def aligned_corners(np, previous, corners):
     return np.linalg.norm(corners - previous, axis=1).max() <= .20 * side
 
 
+class VerificationWindow:
+    """Pair distinct processed exposures independently of enrollment and browser polling."""
+    def __init__(self):
+        self.previous = None
+        self.skipped = False
+        self.run = None
+
+    def observe(self, np, frame_id, stamp, corners, roi, reason):
+        previous = self.previous
+        aligned = (previous is not None and frame_id > previous[0] and 0 < stamp - previous[1] <= 1.
+                   and corners is not None and aligned_corners(np, previous[2], corners))
+        if reason in ("roi_blurry", "roi_low_contrast") and aligned and not self.skipped:
+            self.skipped = True
+            return None
+        self.skipped = False
+        if roi is None or reason not in ("valid", "roi_settling"):
+            self.previous = self.run = None
+            return None
+        if not aligned:
+            self.run = frame_id
+        self.previous = (frame_id, stamp, corners, roi)
+        return (previous[1], previous[3]) if aligned else None
+
+
 def capture_reference(np, cv, roi, corners, size):
     """Descriptive measurements from the same exposure as the visible ROI."""
     histogram = cv.calcHist([roi], [0], None, [256], [0, 256]).ravel()
@@ -264,7 +288,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                 preview = source.image
                 if fresh:
                     guide = {"reason": frame.roi_status["roi_reason"], "box": frame.roi_status["guide_box"],
-                             "id": source.frame_id, "run": frame.roi_status["quality_run"],
+                             "id": source.frame_id, "run": frame.roi_status["verification_run"],
                              "review_usable": frame.roi_status["quality"].get("review_usable", False)}
                     if frame.roi_quad is not None:
                         from PIL import ImageDraw
@@ -281,6 +305,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
         def _processing_loop(self):
             previous = None
             previous_time = 0.
+            verification = VerificationWindow()
             run = None
             while self.running:
                 with self.frame_condition:
@@ -306,6 +331,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                                 roi, reason = None, "roi_settling"
                 except Exception:
                     roi, detected_roi, corners, quality, reason = None, None, None, {}, "fpn_processing_error"
+                peer = verification.observe(np, captured.frame_id, captured.captured_monotonic, corners, detected_roi, reason)
                 valid = roi is not None
                 if not valid:
                     run = None
@@ -321,6 +347,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                     "quality_consecutive_frames": int(valid), "quality_required_frames": 1,
                     "demo_quality_status": state, "demo_quality_reason": None if valid else reason,
                     "demo_quality_consecutive_frames": int(valid), "demo_quality_required_frames": 1,
+                    "verification_run": verification.run,
                     "enrollment_geometry_valid": valid, "quality": quality, "quality_run": run,
                     "guide_box": (np.round(corners / captured.image.size, 4).tolist() if corners is not None else None),
                     "preview_label": "FPN ROI",
@@ -333,6 +360,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                     self.latest_processed = frame_class(
                         captured, corners if detected_roi is not None else None,
                         detected_roi if detected_roi is not None else np.zeros((128, 128), np.uint8), status, corners if valid else None)
+                    self.comparison_peer = peer
                     self.latest_roi_status = status
                     self.frame_condition.notify_all()
     return Camera
@@ -419,7 +447,6 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             self.encode_lock = threading.Lock()
             self.template_cache = {}
             self.last_probe_frame = -1
-            self.previous_winner = None
             profile = feed.capture_profile if feed is not None else "camera-off"
             self.demo = ShadowFlow(profile, lambda: self.capture_demo_feature(enrollment=True, include_candidate=True),
                                    self.encode_rois)
@@ -609,45 +636,50 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                     now = time.monotonic()
                     if (frame is None or frame.captured.frame_id <= self.last_probe_frame
                             or not 0 <= now - frame.captured.captured_monotonic <= SCORE_AGE_LIMIT
-                            or frame.roi_status.get("roi_mode") != PIPELINE or frame.enrollment_quad is None
+                            or frame.roi_status.get("roi_mode") != PIPELINE
+                            or (frame.enrollment_quad is None and not (verify and frame.roi_status.get("roi_reason") == "roi_settling"))
                             or not camera._camera_frame_state()["camera_ready"]):
                         raise VerificationUnavailable("No new usable palm region yet. Face your palm toward the camera and hold still.")
                     self.last_probe_frame = frame.captured.frame_id
-                    roi = frame.roi.copy()
-                feature = self.encode_rois(roi[None])[0]
+                    roi = frame.roi
+                    peer = camera.comparison_peer if verify else None
+                    if peer is not None and now - peer[0] > SCORE_AGE_LIMIT:
+                        peer = None
+                crops = roi[None] if peer is None else np.stack((roi, peer[1]))
+                features = self.encode_rois(crops)
                 with self.demo.lock:
                     if active_enrollment(self.demo):
                         raise VerificationUnavailable("Capture is in progress. Save or cancel the current session first.")
-                    result = score_gallery(np, feature, self.demo.store, required,
-                                           threshold=(match_threshold if threshold is None else threshold) if verify else None,
-                                           template_cache=self.template_cache)
+                    cutoff = (match_threshold if threshold is None else threshold) if verify else None
+                    scores = [score_gallery(np, feature, self.demo.store, required, threshold=cutoff,
+                                            template_cache=self.template_cache) for feature in features]
+                    result = scores[0]
                 if not verify:
                     return result
                 with self.power.lock, camera.lock:
-                    run = frame.roi_status.get("quality_run")
+                    run = frame.roi_status.get("verification_run")
                     if (self.camera is not camera or (self.managed_camera and self.power.owner != ("verify", token))
-                            or run is None or camera.latest_processed is None
-                            or camera.latest_processed.roi_status.get("quality_run") != run
+                            or camera.latest_processed is None
                             or not camera._camera_frame_state()["camera_ready"]
                             or time.monotonic() - frame.captured.captured_monotonic > SCORE_AGE_LIMIT):
                         raise VerificationUnavailable("Palm moved or focus changed. Hold still and try again.")
+                    uninterrupted = run is not None and camera.latest_processed.roi_status.get("verification_run") == run
+                    fresh_pair = peer is not None and time.monotonic() - peer[0] <= SCORE_AGE_LIMIT
                 result["quality_run"] = run
                 result["frame_id"] = frame.captured.frame_id
-                prior = self.previous_winner
-                self.previous_winner = None
+                result["rank1"] = result["best_match"]
                 if result["decision"] == "MATCH":
-                    winner = (token, run, result["threshold"], result["best_match"]["user_id"])
-                    stamp = frame.captured.captured_monotonic
-                    self.previous_winner = (winner, stamp)
-                    if not prior or prior[0] != winner or not 0 < stamp - prior[1] <= 3.:
+                    if not (fresh_pair and uninterrupted and scores[1]["decision"] == "MATCH"
+                            and scores[1]["best_match"]["user_id"] == result["best_match"]["user_id"]):
                         result["decision"] = "CONFIRMING"
+                    else:
+                        ok, encoded = cv.imencode(".png", roi)
+                        if not ok:
+                            raise VerificationUnavailable("Could not display the verified crop. Try again.")
+                        result["probe_roi_png"] = base64.b64encode(encoded).decode("ascii")
                 if result["decision"] != "MATCH":
                     result["best_match"] = None
                 return result
-            except Exception:
-                if verify:
-                    self.previous_winner = None
-                raise
             finally:
                 self.score_lock.release()
 

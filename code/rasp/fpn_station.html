@@ -17,7 +17,6 @@ h1,h2,p{margin:0}h1{font-size:1.85rem}h2{font-size:1.12rem}.hint{color:var(--mut
 .orientation{margin:5px 0}.orientation summary{cursor:pointer;width:fit-content;color:var(--blue);font-weight:650}.orientation .row{margin:6px 0}
 #frame-cue{position:absolute;z-index:1;transform:translate(-50%,-100%);max-width:95%;width:max-content;padding:6px 12px;border-radius:8px;background:#102735ed;color:white;line-height:1.3;font-size:clamp(14px,2vw,21px);font-weight:650;pointer-events:none;display:flex;gap:8px;align-items:center;text-align:center}
 #frame-cue b{font-size:1.5em}#frame-cue[data-tone=pass]{background:#086744}#frame-cue[data-tone=warn]{background:#724713}
-#pass-list{padding-left:1.5em;max-height:14em;overflow:auto}#pass-list li{margin:5px 0}
 #score-status.match{font-size:1.5em;font-weight:750}
 .preview img{position:absolute;left:50%;top:50%;width:100%;height:100%;display:block}
 .preview.quarter-turn img{width:calc(100% * var(--frame-ratio));height:calc(100% / var(--frame-ratio))}
@@ -146,8 +145,8 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
     <div class="row" style="margin-top:12px"><button id="verify-start">Start verification</button>
       <button id="verify-stop" class="secondary" hidden>Stop verification</button></div>
     <div class="verification-values">
-      <p class="hint">Highest score on the latest frame</p>
-      <div class="row between"><strong id="score-value">—</strong><span id="score-gap" class="hint"></span></div>
+      <p class="hint">Rank 1 · most recent scored frame</p>
+      <div class="row between"><strong id="rank-name">—</strong><strong id="score-value">—</strong><span id="score-gap" class="hint"></span></div>
       <div class="score-track" aria-hidden="true"><span id="threshold-mark"></span><span id="score-mark" hidden></span></div>
     </div>
     <div class="row between"><label for="threshold-slider">Demo threshold</label>
@@ -159,11 +158,10 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
     <p class="hint">Adjust from 0 to 1. The setting is saved in this browser. A match requires the same palm to lead above or at the threshold on two clear, stable exposures.</p>
     <p class="status" id="score-status" role="status">Select Start verification to open the camera.</p>
     <div class="verification-match" id="best-match" hidden>
-      <small class="hint">Matched palm</small><p><strong id="match-name"></strong></p>
+      <h2>Latest confirmed pass</h2><p><strong id="match-name"></strong></p>
       <p id="match-detail" class="hint"></p>
-      <img id="match-photo" alt="Enrolled palm ROI of the best candidate" hidden>
+      <img id="match-photo" alt="Live model ROI from this confirmed pass" hidden>
     </div>
-    <section aria-label="Pass history"><h2>Passes this visit</h2><p id="pass-empty" class="hint">Confirmed passes appear here until you reload.</p><ol id="pass-list"></ol></section>
   </section>
 </div>
 <section class="card review" id="station-review" hidden>
@@ -278,14 +276,15 @@ function drawCue() {
   const cy=box.length?(Math.min(...ys)+Math.max(...ys))/2:0;
   const dir = (p,coords) => Math.abs(p)>.12 && coords.some(v=>Math.sign(p)*v>.475) ? -Math.sign(p):0;
   const dx=dir(cx,xs), dy=dir(cy,ys);
-  const decision=page==='/gate' && g.run!=null && g.run===lastVerification?.quality_run ? lastVerification : null;
+  const decision=page==='/gate' && g.run!=null && g.run===lastVerification?.quality_run &&
+    performance.now()-scoredAt<1000 ? lastVerification : null;
   let icon='◎', msg, tone='warn';
   if (decision?.decision==='MATCH') {
     icon='✓';msg=decision.best_match.display_name+' · '+tr('Passed. Remove your palm.','已通过，请移开手掌');tone='pass';
   } else if (decision?.decision==='CONFIRMING') {
     icon='1/2';msg=tr('Hold still to confirm','保持不动，正在确认');
   } else if (g.reason==='roi_blurry' || g.reason==='roi_settling') {
-    msg=g.reason==='roi_blurry'?tr('Creases look soft. Hold still for focus.','掌纹模糊，保持不动等对焦'):tr('The box moved. Hold this position.','定位框移动了，请保持不动');
+    msg=g.reason==='roi_blurry'?tr('Creases look soft. Hold still for focus.','掌纹模糊，保持不动等对焦'):tr('Palm located. Hold briefly.','已定位掌心，请保持一下');
   } else if (g.reason==='roi_low_contrast' || g.reason==='roi_exposure'){
     icon='☀';msg=g.reason==='roi_low_contrast'?tr('Low contrast. Adjust the light angle.','对比度偏低，调整补光角度'):tr('Exposure clipped. Adjust the light.','曝光超出范围，请调整补光');
   } else if (g.reason && (dx || dy)) {
@@ -349,7 +348,7 @@ async function preview() {
     $('live').hidden = false;
     $('camera-placeholder').hidden = true;
     guideFrame=guide;drawCue();
-    if (page === '/gate' && guide?.run != null) probeIfFresh(guide.id);
+    if (page === '/gate' && guide?.run != null && (!guide.reason || guide.reason === 'roi_settling')) probeIfFresh(guide.id);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = next;
   } catch (_) {
@@ -904,8 +903,8 @@ $('save').onclick = () => {
 };
 
 let lastProbeFrame = null, verificationVersion = 0;
-let loggedPresentation=false, missingSince=null, firstMissingFrame=null;
-let verifying = false, nextProbeAt = 0, matchImageUrl, matchImageKey;
+let rankExpiry, scoredAt = -Infinity;
+let verifying = false, nextProbeAt = 0;
 let gateToken, gateStarting = false, nextKeepalive = 0;
 const gateCamera = '/api/fpn/camera';
 const thresholdStorage = 'fypVerificationThreshold';
@@ -965,26 +964,24 @@ function scoreStatus(message, tone = '') {
   $('score-status').className = tone ? 'status ' + tone : 'status';
   $('score-status').textContent = message;
 }
+function clearRank() {
+  clearTimeout(rankExpiry);
+  lastVerification = null;
+  $('rank-name').textContent = $('score-value').textContent = '—';
+  $('score-gap').textContent = '';
+  $('score-mark').hidden = true;
+  drawCue();
+}
 function resetVerification(message) {
   lastProbeFrame = null;
   verificationVersion++;
   nextProbeAt = 0;
-  lastVerification = null;
-  $('score-value').textContent = '—';
-  $('score-gap').textContent = '';
-  $('score-mark').hidden = true;
-  $('best-match').hidden = true;
-  clearMatchPhoto();
-  drawCue();scoreStatus(message);
-}
-function clearMatchPhoto() {
-  $('match-photo').hidden = true;
-  $('match-photo').removeAttribute('src');
-  if (matchImageUrl) URL.revokeObjectURL(matchImageUrl);
-  matchImageUrl = matchImageKey = null;
+  clearRank();
+  scoreStatus(message);
 }
 function renderScore(data) {
   const top = data.top_cosines[0];
+  $('rank-name').textContent = data.rank1?.display_name || (data.tied_top ? tr('Tied','并列第一') : '—');
   $('score-mark').hidden = !Number.isFinite(top);
   if (!Number.isFinite(top)) {
     $('score-value').textContent = '—';
@@ -998,40 +995,27 @@ function renderScore(data) {
   $('score-gap').textContent = gap === 0 ? 'At threshold' :
     (gap > 0 ? 'Above threshold by ' : 'Below threshold by ') + Math.abs(gap).toFixed(4);
   if (data.tied_top) scoreStatus('Tied highest score · Reposition your palm and try again', 'below');
-  else if (data.decision === 'CONFIRMING') scoreStatus('Hold still to confirm the same palm on a second frame');
+  else if (data.decision === 'CONFIRMING') scoreStatus(tr('1/2 · Above threshold. Hold still.','1/2 · 已过线，请保持一下'));
   else if (data.decision === 'MATCH') scoreStatus(tr('✓ Passed · Remove your palm','✓ 已通过 · 请移开手掌'), 'match');
-  else scoreStatus('No match', 'below');
+  else scoreStatus(tr('Below threshold','未达阈值'), 'below');
 }
-function renderVerification(data, version) {
+function renderVerification(data) {
   lastVerification = data;
+  scoredAt = performance.now();
+  clearTimeout(rankExpiry);
+  rankExpiry = setTimeout(() => {
+    clearRank();
+    if (gateToken) scoreStatus(tr('Waiting for a fresh comparison','等待新的有效帧'));
+  }, 3000);
   renderScore(data);
-  const match = data.decision === 'MATCH' ? data.best_match : null;
-  $('best-match').hidden = !match;
-  if (!match) {
-    drawCue();clearMatchPhoto();
-    return;
-  }
-  if (!loggedPresentation) {
-    const item=document.createElement('li');
-    item.textContent=new Date().toLocaleTimeString()+' · '+match.display_name+' · '+handing(match.hand);
-    $('pass-list').prepend(item);$('pass-empty').hidden=true;loggedPresentation=true;
-  }
   drawCue();
+  if (data.decision !== 'MATCH') return;
+  const match = data.best_match;
+  $('best-match').hidden = false;
   $('match-name').textContent = match.display_name;
-  $('match-detail').textContent = [match.user_id, match.hand && handing(match.hand)].filter(Boolean).join(' · ');
-  const key = match.archive_id ? match.archive_id + ':' + match.sample_index : null;
-  if (key !== matchImageKey) {
-    clearMatchPhoto();
-    if (!key) return;
-    matchImageKey = key;
-    const body = {archive:match.archive_id, index:match.sample_index, kind:'model'};
-    request('/api/library/image', body, true).then(blob => {
-      if (version !== verificationVersion || matchImageKey !== key) return;
-      matchImageUrl = URL.createObjectURL(blob);
-      $('match-photo').src = matchImageUrl;
-      $('match-photo').hidden = false;
-    }).catch(() => {});
-  }
+  $('match-detail').textContent = [new Date().toLocaleTimeString(), handing(match.hand)].join(' · ');
+  $('match-photo').src = png(data.probe_roi_png);
+  $('match-photo').hidden = false;
 }
 async function verifyPalm() {
   verifying = true;
@@ -1043,12 +1027,12 @@ async function verifyPalm() {
     const data = await request('/api/fpn/verify',body);
     if (version !== verificationVersion) return;
     lastProbeFrame = Math.max(lastProbeFrame ?? -1, data.frame_id);
-    renderVerification(data, version);
-    nextProbeAt = performance.now() + (data.decision === 'CONFIRMING' ? 0 : 900);
+    renderVerification(data);
+    nextProbeAt = performance.now() + (data.decision === 'MATCH' ? 900 : 0);
   } catch (error) {
     if (version !== verificationVersion) return;
-    resetVerification((error.status ? error.message : 'Could not complete the comparison.') + ' Retrying automatically.');
-    nextProbeAt = performance.now() + 500;
+    if (!lastVerification || error.status !== 409) scoreStatus(error.message);
+    nextProbeAt = performance.now() + 150;
   } finally { verifying = false; }
 }
 function updateVerification(state) {
@@ -1074,22 +1058,13 @@ function updateVerification(state) {
       }
     }).catch(() => {});
   }
-  $('verify-run-state').textContent = !liveReady ? 'Waiting for camera' : palmReady ? 'Comparing continuously' : 'Place your palm';
-  const absent=liveReady && state?.roi_status_fresh && state.roi_reason==='low_chart_confidence';
-  if (!absent) {
-    missingSince=firstMissingFrame=null;
-  } else if (missingSince===null) {
-    missingSince=now;
-    firstMissingFrame=state.processed_frame_id;
-  } else if (now-missingSince>=900 && state.processed_frame_id>firstMissingFrame) {
-    loggedPresentation=false;
-  }
-  if (!palmReady) {
-    resetVerification(liveReady ? cropAdvice[state?.roi_reason] || 'Place your palm fully in view.' : 'Waiting for camera');
+  const scorable = palmReady || (liveReady && state.roi_status_fresh && state.roi_reason === 'roi_settling');
+  $('verify-run-state').textContent = !liveReady ? 'Waiting for camera' : scorable ? 'Comparing' : 'Waiting for a usable crop';
+  if (!scorable) {
+    const pending = lastVerification?.decision === 'CONFIRMING' && lastVerification.quality_run != null &&
+      lastVerification.quality_run === state?.verification_run && now-scoredAt<1000;
+    if (!pending && !verifying) scoreStatus(liveReady ? cropAdvice[state?.roi_reason] || 'Place your palm fully in view.' : 'Waiting for camera');
     return;
-  }
-  if (lastVerification && lastVerification.quality_run !== state.quality_run) {
-    resetVerification('Palm position changed. Hold still.');
   }
   probeIfFresh(state.processed_frame_id);
 }
@@ -1102,7 +1077,6 @@ function probeIfFresh(frame) {
 $('verify-start').onclick = async () => {
   if (gateStarting || gateToken) return;
   const token = newToken();
-  loggedPresentation=false;missingSince=firstMissingFrame=null;
   gateToken = token;
   gateStarting = true;
   resetVerification('Opening camera');

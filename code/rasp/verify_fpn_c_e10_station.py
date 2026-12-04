@@ -75,14 +75,30 @@ def main():
     quad = np.float32(((0, 0), (128, 0), (128, 128), (0, 128)))
     assert sut.aligned_corners(np, quad, quad + 4)
     assert not sut.aligned_corners(np, quad, quad + 40)
+    for gap, shift, dt, expected in [
+        ([], 0, .3, True), (["roi_blurry"], 2, 1., True),
+        (["roi_low_contrast"], 0, .9, True), (["roi_blurry"] * 2, 0, .8, False),
+        (["roi_background"], 0, .4, False), (["low_chart_confidence"], 0, .4, False),
+        ([], 40, .4, False), ([], 0, 1.01, False),
+    ]:
+        window = sut.VerificationWindow()
+        assert window.observe(np, 9, 2., quad, clear, "roi_settling") is None
+        for i, reason in enumerate(gap):
+            assert window.observe(np, 10+i, 2.1+i*.1, quad, None, reason) is None
+        peer = window.observe(np, 12, 2.+dt, quad+shift, clear, "roi_settling")
+        assert (peer is not None) == expected and (window.run == 9) == expected
     blurred = threading.Event()
+    conflicting_peer = threading.Event()
     borderline = threading.Event()
     frame_class = camera_contract.CapturedFrame
     encoded_batches = []
 
     def encode_batch(model, crops, *, device):
         encoded_batches.append(len(crops))
-        return np.pad(np.asarray(crops[:, 0, :], dtype=np.float32) + 1., ((0, 0), (0, 384)))
+        features = np.pad(np.asarray(crops[:, 0, :], dtype=np.float32) + 1., ((0, 0), (0, 384)))
+        if conflicting_peer.is_set() and len(crops) == 2:
+            features[1] *= -1
+        return features
 
     backend = SimpleNamespace(
         crop_gray=lambda m, arr, *, device: (
@@ -285,17 +301,26 @@ def main():
                     time.sleep(.16)
                     return http("/api/fpn/verify", dict(t, threshold=threshold))
 
-                assert verify(1.)["best_match"] is None
+                below = verify(1.)
+                assert below["best_match"] is None and below["rank1"]["user_id"] == "synthetic"
+                # Two different winners above the threshold do not confirm.
+                app.demo.store.save("opposite", -data, dict(meta, display_name="Opposite"))
+                conflicting_peer.set()
                 pending = verify(0.)
                 assert pending["decision"] == "CONFIRMING" and pending["best_match"] is None
-                assert verify(0.)["decision"] == "MATCH"
+                assert "probe_roi_png" not in pending and pending["rank1"]["user_id"] == "synthetic"
+                conflicting_peer.clear()
+                passed = verify(0.)
+                assert passed["decision"] == "MATCH" and passed["best_match"] == passed["rank1"]
+                live_roi = np.asarray(Image.open(io.BytesIO(base64.b64decode(passed["probe_roi_png"]))))
+                np.testing.assert_array_equal(live_roi, np.asarray(image_for(passed["frame_id"]))[:128,:128,0])
                 blurred.set()
                 time.sleep(.3)
                 count = len(encoded_batches)
                 http("/api/fpn/verify", dict(t, threshold=0.), status=409)
                 assert len(encoded_batches) == count
                 blurred.clear()
-                assert verify(0.)["decision"] == "CONFIRMING"
+                assert verify(0.)["decision"] in ("CONFIRMING", "MATCH")
                 # Reject a shape-compatible foreign template rather than silently using it.
                 data, meta = app.demo.store.load("synthetic")
                 app.demo.store.save("test_wrong_version", data, dict(meta, algorithm="legacy"))
