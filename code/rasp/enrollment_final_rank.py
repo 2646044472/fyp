@@ -85,4 +85,8 @@ def rank_final(window, picked, payloads, *, template_count=5):
         quality[c.frame_id] = (.70 * detail + .30 * contrast) * (.35 + .65 * exposure)
     alternative = select_set(window.pool, retained=window.retained, count=window.target_count, frame_quality=quality)
     chosen = refine_set(picked, candidates, quality, retained=window.retained, alternative=alternative)
-    return order_for_template(chosen, quality, template_count)
+    chosen = order_for_template(chosen, quality, template_count)
+    selected = {c.frame_id for c in chosen}
+    reserves = sorted((c for c in candidates if c.frame_id not in selected),
+                      key=lambda c: (-quality[c.frame_id], c.frame_id))
+    return chosen, reserves, quality

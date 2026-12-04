@@ -144,10 +144,10 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
       <input id="threshold-slider" type="range" min="0" max="1" step="0.01" value="0.8">
       <input id="threshold-number" type="number" min="0" max="1" step="any" inputmode="decimal" value="0.8" aria-label="Threshold value">
     </div>
-    <p class="hint">Adjust from 0 to 1. The setting is saved in this browser. Match is shown when the highest score reaches the threshold and is not tied.</p>
+    <p class="hint">Adjust from 0 to 1. The setting is saved in this browser. A match requires the same palm to lead above or at the threshold on two clear, stable exposures.</p>
     <p class="status" id="score-status" role="status">Select Start verification to open the camera.</p>
     <div class="verification-match" id="best-match" hidden>
-      <small class="hint">Best candidate</small><p><strong id="match-name"></strong></p>
+      <small class="hint">Matched palm</small><p><strong id="match-name"></strong></p>
       <p id="match-detail" class="hint"></p>
       <img id="match-photo" alt="Enrolled palm ROI of the best candidate" hidden>
     </div>
@@ -284,6 +284,13 @@ async function cameraStatus() {
   }
 }
 
+const cropAdvice = {
+  roi_background: 'The crop includes a large uneven edge. Center the palm and keep your wrist outside the box.',
+  roi_low_contrast: 'Palm detail has too little contrast. Adjust the light or hand angle.',
+  roi_exposure: 'Too much of the palm is clipped. Adjust the light or hand angle.',
+  roi_blurry: 'Palm creases are too soft. Hold still and adjust the distance for focus.',
+  roi_settling: 'The palm box moved. Hold this position for another frame.'
+};
 function renderReference(state) {
   const metrics = palmReady ? state.capture_reference : null;
   const value = (n, digits = 1) => Number.isFinite(n) ? n.toFixed(digits) : '—';
@@ -315,9 +322,11 @@ function renderReference(state) {
   else if (!liveReady) advice = 'The camera is starting. Wait for the live preview.';
   else if (!state.roi_status_fresh || state.roi_reason === 'fpn_frame_stale') advice = 'Waiting for a fresh ROI frame. Hold your palm still.';
   else if (state.roi_reason === 'invalid_original_geometry') advice = 'Move your palm toward the center and leave space around it.';
+  else if (cropAdvice[state.roi_reason]) advice = cropAdvice[state.roi_reason];
   else if (metrics) {
     if (metrics.median_gray >= 195 || metrics.bright_pct >= 2) advice = 'The ROI is bright. Move or dim the light and check the fine creases in bright areas.';
     else if (metrics.median_gray < 65 || metrics.dark_pct >= 8) advice = 'The ROI is dark. Add even light to reduce deep shadows.';
+    else if (metrics.roi_area_pct > 25) advice = 'The palm fills much of the view. Move back slightly if the wrist or finger bases are cut off.';
     else if (metrics.roi_area_pct < 4) advice = 'The ROI is small. Move a little closer, then hold still and check sharpness.';
     else advice = 'Palm located. Hold still for focus, then zoom in to inspect major and fine creases before saving.';
   }
@@ -509,6 +518,7 @@ function liveCaptureReason(state) {
   if (state.roi_reason === 'invalid_original_geometry') return 'The ROI is incomplete or outside the frame. Move toward the center and leave room around your palm.';
   if (['constant_native_gray','fpn_crop_unusable'].includes(state.roi_reason)) return 'There is too little texture variation inside the ROI. Check focus and lighting and avoid glare.';
   if (state.roi_reason === 'fpn_processing_error' || state.roi_reason === 'fpn_output_mismatch') return 'Localization failed for this frame. Waiting for the next one.';
+  if (cropAdvice[state?.roi_reason]) return cropAdvice[state.roi_reason];
   if (!palmReady) return 'Waiting for a fresh localization result.';
   return 'ROI found. The frame must still pass duplicate, position, angle and image-quality checks.';
 }
@@ -577,7 +587,7 @@ function applyReview(data) {
         data.eligible_count + ' / ' + data.required + ' photos. Tilt your palm slightly and hold it still after moving.';
     }
   } else if (data.state === 'ready') {
-    msg = 'Selected all ' + data.required + ' photos. Confirm to save.';
+    msg = 'Selected all ' + data.required + ' photos. ' + (data.reserve_count ? data.reserve_count + ' on standby. ' : '') + 'Confirm to save.';
   } else {
     msg = 'Paused · Eligible: ' + data.eligible_count + ' / ' + data.required + ' photos.';
     msg += data.minimumComplete && enough ? ' Keep capturing or select 10 photos.' : ' Select Resume capture to continue.';
@@ -596,7 +606,7 @@ function applyReview(data) {
         return Promise.resolve(kind === 'original' ? 'data:image/jpeg;base64,' + sample.rgb : png(sample.roi));
       };
       return photoCard(sample, i+1, load, thumbnail,
-        () => { if (confirm('Remove this unsaved photo group?')) void action(station+'remove',{frame:sample.frame}); });
+        () => { if (confirm('Remove this photo? An eligible reserve will fill its place if available.')) void action(station+'remove',{frame:sample.frame}); });
     }));
   }
   controls();
@@ -743,7 +753,7 @@ $('save').onclick = () => {
   }
 };
 
-let lastProbeFrame = null, absentSince = null, verificationVersion = 0;
+let lastProbeFrame = null, verificationVersion = 0;
 let verifying = false, nextProbeAt = 0, matchImageUrl, matchImageKey;
 let gateToken, gateStarting = false, nextKeepalive = 0;
 const gateCamera = '/api/fpn/camera';
@@ -771,7 +781,7 @@ function applyThreshold(value) {
   } catch (_) {}
   $('threshold-number').value = String(thresholdValue());
   renderThreshold();
-  if (lastVerification) renderScore(lastVerification);
+  if (gateToken) resetVerification('Checking fresh frames at the new threshold.');
 }
 $('threshold-slider').oninput = event => applyThreshold(event.target.valueAsNumber);
 $('threshold-number').onchange = event => {
@@ -837,13 +847,14 @@ function renderScore(data) {
   $('score-gap').textContent = gap === 0 ? 'At threshold' :
     (gap > 0 ? 'Above threshold by ' : 'Below threshold by ') + Math.abs(gap).toFixed(4);
   if (data.tied_top) scoreStatus('Tied highest score · Reposition your palm and try again', 'below');
-  else if (gap >= 0) scoreStatus('Match', 'match');
+  else if (data.decision === 'CONFIRMING') scoreStatus('Hold still to confirm the same palm on a second frame');
+  else if (data.decision === 'MATCH') scoreStatus('Match', 'match');
   else scoreStatus('No match', 'below');
 }
 function renderVerification(data, version) {
   lastVerification = data;
   renderScore(data);
-  const match = data.best_match;
+  const match = data.decision === 'MATCH' ? data.best_match : null;
   $('best-match').hidden = !match;
   if (!match) {
     clearMatchPhoto();
@@ -875,22 +886,21 @@ async function verifyPalm() {
     const data = await request('/api/fpn/verify',body);
     if (version !== verificationVersion) return;
     renderVerification(data, version);
-    nextProbeAt = performance.now() + 900;
+    nextProbeAt = performance.now() + (data.decision === 'CONFIRMING' ? 100 : 900);
   } catch (error) {
     if (version !== verificationVersion) return;
-    nextProbeAt = performance.now() + 1800;
-    scoreStatus((error.status ? error.message : 'Could not complete the comparison. ') + ' Retrying automatically.');
+    resetVerification((error.status ? error.message : 'Could not complete the comparison.') + ' Retrying automatically.');
+    nextProbeAt = performance.now() + 500;
   } finally { verifying = false; }
 }
 function updateVerification(state) {
   if (Number.isFinite(state?.match_threshold) && state.match_threshold !== defaultThreshold) {
     defaultThreshold = state.match_threshold;
     renderThreshold();
-    if (lastVerification) renderScore(lastVerification);
+    if (gateToken) resetVerification('Checking fresh frames at the new threshold.');
   }
   if (!gateToken || gateStarting) return;
   if (state?.enrollment_active) {
-    absentSince = null;
     closeGateCamera();
     resetVerification('Capture is in progress. Save or cancel it to start verification.');
     return;
@@ -906,21 +916,14 @@ function updateVerification(state) {
       }
     }).catch(() => {});
   }
-  if (!liveReady) {
-    $('verify-run-state').textContent = 'Waiting for camera';
-    return;
-  }
-  $('verify-run-state').textContent = palmReady ? 'Comparing continuously' : 'Place your palm';
+  $('verify-run-state').textContent = !liveReady ? 'Waiting for camera' : palmReady ? 'Comparing continuously' : 'Place your palm';
   if (!palmReady) {
-    absentSince ??= now;
-    if (lastProbeFrame !== null && now - absentSince >= 750) {
-      lastProbeFrame = null;
-      verificationVersion++;
-      if (!lastVerification) scoreStatus('Place your palm');
-    }
+    resetVerification(liveReady ? cropAdvice[state?.roi_reason] || 'Place your palm fully in view.' : 'Waiting for camera');
     return;
   }
-  absentSince = null;
+  if (lastVerification && lastVerification.quality_run !== state.quality_run) {
+    resetVerification('Palm position changed. Hold still.');
+  }
   if (verifying || now < nextProbeAt) return;
   const frame = state.processed_frame_id;
   if (!Number.isInteger(frame)) return;
@@ -937,7 +940,6 @@ $('verify-start').onclick = async () => {
   const token = newToken();
   gateToken = token;
   gateStarting = true;
-  absentSince = null;
   resetVerification('Opening camera');
   gateControls();
   try {
@@ -955,8 +957,7 @@ $('verify-start').onclick = async () => {
 };
 $('verify-stop').onclick = () => {
   closeGateCamera();
-  verificationVersion++;
-  scoreStatus('Verification stopped and the camera was closed.');
+  resetVerification('Verification stopped and the camera was closed.');
 };
 function sleepOnLeave() {
   const captureToken = page === '/enroll' && session?.token;

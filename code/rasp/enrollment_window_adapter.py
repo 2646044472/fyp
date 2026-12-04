@@ -152,8 +152,10 @@ def sync_continuous(s, window, now, *, stop, select):
             raise ValueError("Collect more candidates before selecting photos.")
         from enrollment_final_rank import rank_final
 
-        chosen = rank_final(window, chosen, s["station_payloads"],
-                            template_count=s.get("station_template_count", 5))
+        chosen, reserves, quality = rank_final(window, chosen, s["station_payloads"],
+                                               template_count=s.get("station_template_count", 5))
+        s["station_reserves"] = [(c, s["station_payloads"][c.frame_id]) for c in reserves]
+        s["station_review_quality"] = quality
         retain(s, chosen)
         s["selection_mode"] = "bounded_best_frame_set"
         s["station_window"] = None

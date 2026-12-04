@@ -45,6 +45,17 @@ def main():
         rng = np.random.default_rng(338 + frame_id)
         return Image.fromarray(rng.integers(0, 256, (160, 192, 3), dtype=np.uint8))
 
+    clear = np.asarray(image_for(0))[:128, :128, 0].copy()
+    assert sut.crop_quality_issue(np, cv2, clear) is None
+    edge = clear.copy()
+    edge[:, :22] = 15
+    assert sut.crop_quality_issue(np, cv2, edge) == "roi_background"
+    assert sut.crop_quality_issue(np, cv2, np.full_like(clear, 255)) == "roi_exposure"
+    assert sut.crop_quality_issue(np, cv2, np.full_like(clear, 80)) == "roi_low_contrast"
+    quad = np.float32(((0, 0), (128, 0), (128, 128), (0, 128)))
+    assert sut.aligned_corners(np, quad, quad + 4)
+    assert not sut.aligned_corners(np, quad, quad + 40)
+    blurred = threading.Event()
     frame_class = camera_contract.CapturedFrame
     encoded_batches = []
 
@@ -82,7 +93,10 @@ def main():
             while self.running:
                 with self.frame_condition:
                     index += 1
-                    self.latest = self.pending_frame = frame_class(index, image_for(index), time.monotonic())
+                    img = image_for(index)
+                    if blurred.is_set():
+                        img = Image.fromarray(cv2.GaussianBlur(np.asarray(img), (0, 0), 5.))
+                    self.latest = self.pending_frame = frame_class(index, img, time.monotonic())
                     self.frame_condition.notify_all()
                 time.sleep(.07)
 
@@ -188,7 +202,17 @@ def main():
                     assert np.array_equal(frame, np.asarray(roi))
                 drop = result["items"][0]["frame"]
                 after_remove = http("/api/station/enroll-remove", dict(t, frame=drop))
-                assert after_remove["kept"] == sut.CAPTURE_COUNT - 1 and drop not in [x["frame"] for x in after_remove["items"]]
+                previous_ids = {item["frame"] for item in result["items"]}
+                assert after_remove["kept"] == sut.CAPTURE_COUNT
+                deleted = {drop}
+                while after_remove["kept"] == sut.CAPTURE_COUNT:
+                    ids = {item["frame"] for item in after_remove["items"]}
+                    assert len(ids & previous_ids) == sut.CAPTURE_COUNT - 1 and not ids & deleted
+                    drop, = ids - previous_ids
+                    deleted.add(drop)
+                    previous_ids = ids
+                    after_remove = http("/api/station/enroll-remove", dict(t, frame=drop))
+                assert after_remove["kept"] == sut.CAPTURE_COUNT - 1 and not after_remove["reserve_count"]
                 http("/api/demo/enroll/commit", dict(t, confirm_hand="left"), status=400)
                 http("/api/station/enroll-refill", t)
                 for _ in range(2):
@@ -219,6 +243,21 @@ def main():
                 score = http("/api/fpn/score", {})
                 assert set(score) == {"mode", "gallery_size", "top_cosines", "tied_top"}
                 assert score["gallery_size"] == 1 and len(score["top_cosines"]) == 1
+                def verify(threshold):
+                    time.sleep(.16)
+                    return http("/api/fpn/verify", dict(t, threshold=threshold))
+
+                assert verify(1.)["best_match"] is None
+                pending = verify(0.)
+                assert pending["decision"] == "CONFIRMING" and pending["best_match"] is None
+                assert verify(0.)["decision"] == "MATCH"
+                blurred.set()
+                time.sleep(.3)
+                count = len(encoded_batches)
+                http("/api/fpn/verify", dict(t, threshold=0.), status=409)
+                assert len(encoded_batches) == count
+                blurred.clear()
+                assert verify(0.)["decision"] == "CONFIRMING"
                 # Reject a shape-compatible foreign template rather than silently using it.
                 data, meta = app.demo.store.load("synthetic")
                 app.demo.store.save("test_wrong_version", data, dict(meta, algorithm="legacy"))

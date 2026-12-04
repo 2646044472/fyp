@@ -38,6 +38,22 @@ def selected_photo(flow, token, frame_id):
     raise ValueError("This photo is no longer in the current selection.")
 
 
+def promote_reserve(s):
+    from enrollment_final_rank import order_for_template
+    from enrollment_window_adapter import retain
+    from ranked_window import duplicate, plausible
+
+    kept = s["station_retained"]
+    for index, (candidate, photo) in enumerate(s.get("station_reserves", ())):
+        if kept and (not plausible(candidate, kept[0]) or any(duplicate(candidate, c) for c in kept)):
+            continue
+        s["station_reserves"].pop(index)
+        s["station_payloads"][candidate.frame_id] = photo
+        picks = order_for_template((*kept, candidate), s["station_review_quality"], s.get("station_template_count", 5))
+        retain(s, picks)
+        break
+
+
 def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=False):
     from enrollment_window_adapter import can_resume, capture_remaining, preview_remaining, sync_selection
     with flow.lock:
@@ -67,10 +83,11 @@ def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=Fal
             s["station_retained"] = tuple(c for c in s.get("station_retained",()) if c.frame_id != frame_id)
             s["station_payloads"].pop(frame_id, None)
             s["station_window"] = None
-            state = "partial"
+            promote_reserve(s)
+            selected = tuple(s["selected_frame_ids"])
+            state = "ready" if len(selected) == s["candidate_pool_required"] else "partial"
             s["station_state"] = state
-            s["station_eligible_count"] = len(remaining)
-            selected = remaining
+            s["station_eligible_count"] = len(selected)
         # Do not enumerate a gallery. Before selection the base capture UI
         # displays progress; the review only shows chosen pairs and replacements.
         by_id = {c.frame_id: c for c in s["photo_candidates"]}
@@ -85,6 +102,7 @@ def mutate(flow, token, frame_id=None, *, stop=False, select=False, geometry=Fal
                 "preview_waiting_camera": bool(s.get("station_preview_seconds") and s.get("station_preview_until") is None),
                 "station_capture_ms_remaining": max(0, int(1000 * capture_remaining(s))),
                 "candidate_count": len(s["station_payloads"]),
+                "reserve_count": len(s.get("station_reserves", ())),
                 "attempts": s.get("attempts", 0),
                 "duplicates": s.get("duplicate_frames", 0),
                 "last_rejection": s.get("station_last_rejection"),

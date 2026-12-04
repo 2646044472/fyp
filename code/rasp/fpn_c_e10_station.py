@@ -106,6 +106,33 @@ def classify_frame(np, cv, backend, model, rgb, *, processed_age):
     return roi, corners, quality, "valid"
 
 
+def crop_quality_issue(np, cv, roi):
+    """Screen the model's own 128px crop before accepting this exposure."""
+    smooth = cv.GaussianBlur(roi, (5, 5), 0)
+    center = smooth[32:96, 32:96].astype(np.float32)
+    if np.mean((roi <= 5) | (roi >= 250)) > .20:
+        return "roi_exposure"
+    low, gray, high = np.percentile(center, (10, 50, 90))
+    if high - low < 10:
+        return "roi_low_contrast"
+    spread = float(np.median(np.abs(center - gray)))
+    mask = (np.abs(smooth.astype(np.float32) - gray) > max(32., 5.93 * spread)).astype(np.uint8)
+    _, labels, stats, _ = cv.connectedComponentsWithStats(mask)
+    border = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
+    if any(stats[k, cv.CC_STAT_AREA] >= .10 * roi.size for k in border if k):
+        return "roi_background"
+    smooth = cv.GaussianBlur(roi.astype(np.float32), (3, 3), 0)
+    energy = np.abs(cv.Laplacian(smooth, cv.CV_32F))[8:-8, 8:-8]
+    if np.median(energy.reshape(4, 28, 4, 28).mean(axis=(1, 3))) < .85:
+        return "roi_blurry"
+    return None
+
+
+def aligned_corners(np, previous, corners):
+    side = np.linalg.norm(corners[1] - corners[0])
+    return np.linalg.norm(corners - previous, axis=1).max() <= .20 * side
+
+
 def capture_reference(np, cv, roi, corners, size):
     """Descriptive measurements from the same exposure as the visible ROI."""
     histogram = cv.calcHist([roi], [0], None, [256], [0, 256]).ravel()
@@ -235,6 +262,9 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                 return data
 
         def _processing_loop(self):
+            previous = None
+            previous_time = 0.
+            run = None
             while self.running:
                 with self.frame_condition:
                     self.frame_condition.wait_for(lambda: not self.running or self.pending_frame is not None)
@@ -246,9 +276,25 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                         np, cv, backend, localizer, np.asarray(captured.image, dtype=np.uint8),
                         processed_age=lambda: time.monotonic() - captured.captured_monotonic,
                     )
+                    if roi is not None:
+                        issue = crop_quality_issue(np, cv, roi)
+                        if issue:
+                            roi, reason = None, issue
+                        else:
+                            settled = (previous is not None and captured.captured_monotonic - previous_time <= MAX_FRAME_AGE
+                                       and aligned_corners(np, previous, corners))
+                            previous, previous_time = corners.copy(), captured.captured_monotonic
+                            if not settled:
+                                roi, reason = None, "roi_settling"
                 except Exception:
                     roi, corners, quality, reason = None, None, {"contrast": 0., "sharpness": 0.}, "fpn_processing_error"
                 valid = roi is not None
+                if not valid:
+                    run = None
+                    if reason != "roi_settling":
+                        previous = None
+                elif run is None:
+                    run = captured.frame_id
                 state = "READY" if valid else "TRACKING"
                 status = {
                     "roi_mode": PIPELINE, "roi_geometry": GEOMETRY, "roi_status": "tracking" if valid else reason,
@@ -257,7 +303,7 @@ def make_camera(base, frame_class, backend, localizer, np, cv):
                     "quality_consecutive_frames": int(valid), "quality_required_frames": 1,
                     "demo_quality_status": state, "demo_quality_reason": None if valid else reason,
                     "demo_quality_consecutive_frames": int(valid), "demo_quality_required_frames": 1,
-                    "enrollment_geometry_valid": valid, "quality": quality,
+                    "enrollment_geometry_valid": valid, "quality": quality, "quality_run": run,
                     "preview_label": "FPN ROI",
                     "capture_reference": capture_reference(np, cv, roi, corners, captured.image.size) if valid else None,
                     "captured_monotonic_ms": captured.captured_monotonic * 1000.,
@@ -354,6 +400,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             self.encode_lock = threading.Lock()
             self.template_cache = {}
             self.last_probe_frame = -1
+            self.previous_winner = None
             profile = feed.capture_profile if feed is not None else "camera-off"
             self.demo = ShadowFlow(profile, lambda: self.capture_demo_feature(enrollment=True, include_candidate=True),
                                    self.encode_rois)
@@ -489,9 +536,35 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                 with self.demo.lock:
                     if active_enrollment(self.demo):
                         raise VerificationUnavailable("Capture is in progress. Save or cancel the current session first.")
-                    return score_gallery(np, feature, self.demo.store, required,
-                                         threshold=(match_threshold if threshold is None else threshold) if verify else None,
-                                         template_cache=self.template_cache)
+                    result = score_gallery(np, feature, self.demo.store, required,
+                                           threshold=(match_threshold if threshold is None else threshold) if verify else None,
+                                           template_cache=self.template_cache)
+                if not verify:
+                    return result
+                with self.power.lock, camera.lock:
+                    run = frame.roi_status.get("quality_run")
+                    if (self.camera is not camera or (self.managed_camera and self.power.owner != ("verify", token))
+                            or run is None or camera.latest_processed is None
+                            or camera.latest_processed.roi_status.get("quality_run") != run
+                            or not camera._camera_frame_state()["camera_ready"]
+                            or time.monotonic() - frame.captured.captured_monotonic > SCORE_AGE_LIMIT):
+                        raise VerificationUnavailable("Palm moved or focus changed. Hold still and try again.")
+                result["quality_run"] = run
+                prior = self.previous_winner
+                self.previous_winner = None
+                if result["decision"] == "MATCH":
+                    winner = (token, run, result["threshold"], result["best_match"]["user_id"])
+                    stamp = frame.captured.captured_monotonic
+                    self.previous_winner = (winner, stamp)
+                    if not prior or prior[0] != winner or not 0 < stamp - prior[1] <= 3.:
+                        result["decision"] = "CONFIRMING"
+                if result["decision"] != "MATCH":
+                    result["best_match"] = None
+                return result
+            except Exception:
+                if verify:
+                    self.previous_winner = None
+                raise
             finally:
                 self.score_lock.release()
 
