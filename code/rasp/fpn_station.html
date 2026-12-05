@@ -40,6 +40,11 @@ button.secondary{background:#eef4fa;color:#204a6c;border-color:var(--edge)}butto
 .outline polygon{fill:none;stroke:#4fffc2;stroke-width:2.4;vector-effect:non-scaling-stroke;filter:drop-shadow(0 0 2px #111)}
 .small-button{font-size:.85rem;padding:5px 9px}.library-header{margin-bottom:12px}.library-header input{max-width:260px}
 .library-item{border:1px solid var(--edge);border-radius:10px;padding:11px 14px;margin-top:9px}.library-item summary{cursor:pointer;font-weight:650}
+.mpd-controls{margin:12px 0}.mpd-controls label{display:flex;align-items:center;gap:8px}
+.mpd-controls input[type=checkbox]{width:auto;margin:0;accent-color:var(--blue)}
+#mpd-identities{max-height:36rem;overflow:auto}
+.mpd-photos{grid-template-columns:repeat(auto-fill,minmax(108px,1fr))}
+.mpd-photos .photo{aspect-ratio:1}
 .archive-toolbar{margin-top:12px}
 #archive-editor{width:min(470px,94vw)}
 #archive-edit-form .fields{grid-template-columns:1fr}
@@ -157,6 +162,7 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
     </div>
     <p class="hint">Adjust from 0 to 1. The setting is saved in this browser. A match requires the same palm to lead above or at the threshold on two clear, stable exposures.</p>
     <p class="status" id="score-status" role="status">Select Start verification to open the camera.</p>
+    <p class="hint" id="gallery-metrics"></p>
     <div class="verification-match" id="best-match" hidden>
       <h2>Latest confirmed pass</h2><p><strong id="match-name"></strong></p>
       <p id="match-detail" class="hint"></p>
@@ -175,6 +181,17 @@ dialog::backdrop{background:#102334b8}.viewport{height:min(68vh,780px);display:f
   <p id="library-status" class="hint" role="status">Loading the photo library</p>
   <p id="library-feedback" class="status" role="status" hidden></p>
   <div id="archives"></div>
+  <details class="library-item" id="mpd-list">
+    <summary id="mpd-summary">MPD</summary>
+    <div class="mpd-controls">
+      <label for="use-mpd"><input id="use-mpd" type="checkbox" disabled aria-describedby="mpd-status"> Use MPD in verification</label>
+      <p id="mpd-status" class="hint" role="status">Checking MPD templates…</p>
+    </div>
+    <div class="library-header" id="mpd-filter" hidden>
+      <input type="search" id="mpd-search" placeholder="Filter by MPD ID or hand" aria-label="Filter by MPD ID or hand">
+    </div>
+    <div id="mpd-identities"></div>
+  </details>
 </section>
 </main>
 <dialog id="viewer" aria-labelledby="photo-title">
@@ -512,12 +529,15 @@ async function showPhoto(sample, kind, load, index) {
   clearViewer();
   const version = viewerVersion;
   viewedSample = {sample, kind, load, index};
-  for (const button of viewSwitches) button.setAttribute('aria-pressed', String(button.dataset.viewKind === kind));
+  for (const button of viewSwitches) {
+    button.hidden = Boolean(sample.roiOnly);
+    button.setAttribute('aria-pressed', String(button.dataset.viewKind === kind));
+  }
   magnified = false;
   $('zoom-label').textContent = 'Zoom in';
   $('zoom').setAttribute('aria-label', 'Zoom in');
   $('zoom').setAttribute('aria-pressed', 'false');
-  $('photo-title').textContent = 'Group ' + index + ' · ' + names[kind];
+  $('photo-title').textContent = (sample.sample_id || (sample.roiOnly ? 'ROI ' : 'Group ') + index) + ' · ' + names[kind];
   $('dimensions').textContent = '';
   $('image-status').textContent = 'Loading image';
   $('image-status').hidden = false;
@@ -552,7 +572,7 @@ function photoCard(sample, index, load, thumbnail, remove, saved = false) {
   const card = document.createElement('article');
   card.className = 'group';
   const heading = document.createElement('strong');
-  heading.textContent = 'Group ' + index + (sample.review_reason ? ' · ' + (sample.review_reason==='valid'?'Quality passed':sample.review_reason.replace(/^roi_/, '').replaceAll('_',' ')) : '');
+  heading.textContent = (sample.sample_id || 'Group ' + index) + (sample.review_reason ? ' · ' + (sample.review_reason==='valid'?'Quality passed':sample.review_reason.replace(/^roi_/, '').replaceAll('_',' ')) : '');
   const previews = document.createElement('div');
   previews.className = 'photo-types';
   for (const kind of Object.keys(names)) {
@@ -977,9 +997,12 @@ function resetVerification(message) {
   verificationVersion++;
   nextProbeAt = 0;
   clearRank();
+  $('gallery-metrics').textContent = '';
   scoreStatus(message);
 }
 function renderScore(data) {
+  $('gallery-metrics').textContent = Number.isFinite(data.gallery_ms) ?
+    `${data.gallery_size} enrolled hands · MPD ${data.mpd_enabled ? 'on' : 'off'} · gallery search ${data.gallery_ms.toFixed(1)} ms` : '';
   const top = data.top_cosines[0];
   $('rank-name').textContent = data.rank1?.display_name || (data.tied_top ? tr('Tied','并列第一') : '—');
   $('score-mark').hidden = !Number.isFinite(top);
@@ -1013,7 +1036,7 @@ function renderVerification(data) {
   const match = data.best_match;
   $('best-match').hidden = false;
   $('match-name').textContent = match.display_name;
-  $('match-detail').textContent = [new Date().toLocaleTimeString(), handing(match.hand)].join(' · ');
+  $('match-detail').textContent = [new Date().toLocaleTimeString(), handing(match.hand), match.source === 'MPD' && 'MPD experiment'].filter(Boolean).join(' · ');
   $('match-photo').src = png(data.probe_roi_png);
   $('match-photo').hidden = false;
 }
@@ -1113,6 +1136,111 @@ document.addEventListener('visibilitychange', () => {
 });
 
 let libraryBusy = false;
+const mpdToggle = $('use-mpd');
+let mpdIds = '';
+function filterMpdHands() {
+  const query = $('mpd-search').value.trim().toLowerCase();
+  for (const row of $('mpd-identities').children) row.hidden = !row.dataset.search.includes(query);
+}
+$('mpd-search').oninput = filterMpdHands;
+
+function mpdHandRow(id, count) {
+  const details = document.createElement('details');
+  details.className = 'library-item';
+  const label = document.createElement('summary');
+  const heading = id + ' · ' + handing(id.endsWith('-l') ? 'left' : 'right');
+  label.textContent = Number.isInteger(count) ? heading + ' · ' + count + ' ROIs' : heading;
+  details.dataset.search = heading.toLowerCase();
+  details.append(label);
+  const endpoint = '/api/library/mpd/roi/' + encodeURIComponent(id);
+  let loadFailed = false;
+  details.ontoggle = async () => {
+    if (!details.open) {
+      if (loadFailed) {
+        details.lastElementChild.remove();
+        loadFailed = false;
+      }
+      return;
+    }
+    if (details.children.length > 1) return;
+    const content = document.createElement('div');
+    const status = document.createElement('p');
+    status.className = 'hint';
+    status.textContent = 'Loading ROIs…';
+    content.append(status);
+    details.append(content);
+    try {
+      const response = await fetch(endpoint, {signal:AbortSignal.timeout(12000)});
+      if (!response.ok) throw new Error('Could not load ROIs.');
+      const {samples} = await response.json();
+      const groups = document.createElement('div');
+      groups.className = samples.some(sample => sample.original) ? 'groups' : 'mpd-photos photo-types';
+      for (const [index, sample] of samples.entries()) {
+        const load = kind => Promise.resolve(sample[kind]);
+        if (sample.original) {
+          groups.append(photoCard(sample, index + 1, load, kind => load(previewKinds[kind])));
+          continue;
+        }
+        const button = document.createElement('button');
+        button.type = 'button';
+        const photo = document.createElement('span');
+        photo.className = 'photo roi';
+        const image = new Image();
+        image.alt = '';
+        image.loading = 'lazy';
+        image.src = sample.model;
+        photo.append(image);
+        const caption = document.createElement('span');
+        caption.className = 'photo-caption';
+        caption.textContent = sample.sample_id;
+        button.append(photo, caption);
+        button.onclick = () => void showPhoto({...sample, roiOnly:true}, 'model', load, index + 1);
+        groups.append(button);
+      }
+      content.replaceChildren(groups);
+    } catch (error) {
+      status.textContent = error.message;
+      loadFailed = true;
+    }
+  };
+  return details;
+}
+
+function renderMpdSettings(settings) {
+  mpdToggle.checked = settings.enabled;
+  mpdToggle.disabled = !settings.available && !settings.enabled;
+  $('mpd-status').textContent = settings.available ?
+    `${settings.hands} MPD hand templates · ${settings.enabled ? 'included in verification' : 'excluded from verification'}` :
+    'No MPD experiment templates installed.';
+  const counts = settings.roi_counts || {};
+  const identities = Object.keys(counts).sort();
+  const people = new Set(identities.map(id => id.split('-')[1]));
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  $('mpd-summary').textContent = 'MPD · ' + people.size + ' participants · ' + identities.length + ' hands · ' + total + ' ROIs';
+  $('mpd-filter').hidden = !identities.length;
+  const ids = JSON.stringify(counts);
+  if (ids !== mpdIds) {
+    mpdIds = ids;
+    $('mpd-identities').replaceChildren(...identities.map(id => mpdHandRow(id, counts[id])));
+    filterMpdHands();
+  }
+}
+async function showMpdSettings() {
+  try {
+    const response = await fetch('/api/library/mpd', {cache:'no-store', signal:AbortSignal.timeout(12000)});
+    if (!response.ok) throw new Error('Could not load MPD settings.');
+    renderMpdSettings(await response.json());
+  }
+  catch (error) { $('mpd-status').textContent = error.message; }
+}
+mpdToggle.onchange = async () => {
+  mpdToggle.disabled = true;
+  try { renderMpdSettings(await request('/api/library/mpd', {enabled:mpdToggle.checked})); }
+  catch (error) {
+    await showMpdSettings();
+    $('mpd-status').textContent = error.message;
+  }
+};
 const archiveEditor = $('archive-editor'), archiveEditForm = $('archive-edit-form');
 let editingArchive;
 const archiveSearchText = archive => (archive.display_name + ' ' + archive.participant).toLocaleLowerCase();
@@ -1157,7 +1285,8 @@ async function removeSavedPhotos(archive, index) {
   if (libraryBusy) return;
   const whole = index === undefined;
   const action = whole ? 'Delete all ' + archive.samples.length + ' photos' : 'Delete photo ' + index;
-  if (!confirm(action + '? This removes the original and both ROI images from the library, but keeps the verification template.')) return;
+  const consequence = archive.review_only ? '' : ' If no capture records remain for this hand, its verification template is removed too.';
+  if (!confirm(action + '?' + consequence)) return;
   libraryBusy = true;
   const buttons = $('archives').querySelectorAll('.library-delete');
   for (const button of buttons) button.disabled = true;
@@ -1244,6 +1373,7 @@ if (page === '/enroll') {
   $('subtitle').textContent = 'Search by name or ID, then expand a group to view photos and edit its details.';
   $('library').hidden = false;
   void library();
+  void showMpdSettings();
 }
 if (page !== '/collect') {
   void preview();

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import cached_property
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -32,6 +33,11 @@ TEMPLATE_COUNT = 5
 # Explicitly separate from old 8088, which may still own the camera.
 PORT = 8080
 CAPTURE_SOURCE = "fpn-c-e10-v3-video-native"
+MPD_ROI_ROUTE = re.compile(
+    r"/api/library/mpd/roi/(mpd-[0-9]{3}-[lr])"
+    r"(?:/([1-9][0-9]?)(?:\.png|/(original\.jpg|preview\.jpg|detail\.png|detail-preview\.jpg)))?"
+)
+MPD_ROI_FILE = re.compile(r"([0-9]{3})/\1_[12]_[hm]_([lr])_[0-9]{2}\.png")
 START_ERRORS = {
     "Enter a name and choose left or right hand.": "Enter a display name and choose the left or right hand.",
     "user must contain a letter or number": "Enter a valid ID.",
@@ -217,31 +223,43 @@ def template_revision(store, name):
     return tuple(revision)
 
 
-def score_gallery(np, probe, store, required, *, threshold=None, template_cache=None):
+def score_gallery(np, probe, store, required, *, threshold=None, template_cache=None, mpd_store=None,
+                  local_records=None):
     vector = np.asarray(probe, dtype=np.float64)
     length = np.linalg.norm(vector)
     if vector.shape != (512,) or not np.isfinite(vector).all() or not math.isfinite(length) or length <= 0:
         raise ValueError("Invalid query embedding.")
     vector /= length
     scores = []
-    names = store.list_template_ids()
+    local_names = {name for name, _ in local_records} if local_records is not None else None
+    entries = [(name, store) for name in store.list_template_ids() if local_names is None or name in local_names]
+    if mpd_store is not None:
+        entries.extend((name, mpd_store) for name in mpd_store.list_template_ids())
+    names = {name for name, _ in entries}
+    if len(names) != len(entries):
+        raise ValueError("Duplicate enrollment ID across station and MPD templates.")
     if template_cache is not None:
-        for removed in template_cache.keys() - set(names):
+        for removed in template_cache.keys() - names:
             del template_cache[removed]
-    for name in names:
-        revision = template_revision(store, name) if template_cache is not None else None
+    for name, source in entries:
+        revision = template_revision(source, name) if template_cache is not None else None
         cached = template_cache.get(name) if template_cache is not None else None
         if cached is not None and revision == cached[0] and required == cached[1]:
             _, _, template, metadata = cached
         else:
-            if template_cache is None and not store.exists(name):
+            if template_cache is None and not source.exists(name):
                 raise ValueError("The station template is incomplete.")
-            features, metadata = store.load(name)
+            features, metadata = source.load(name)
             template = require_template(np, features, metadata, required)
             if template_cache is not None:
-                if revision != template_revision(store, name):
+                if revision != template_revision(source, name):
                     raise ValueError("The station template changed while being loaded.")
                 template_cache[name] = (revision, dict(required), template, metadata)
+        if source is store and local_records is not None:
+            record = local_records.get((name, metadata.get("hand_declared_by_user")))
+            if record is None:
+                continue
+            metadata = {**metadata, "display_name": record["display_name"]}
         similarities = template @ vector
         sample_index = int(np.argmax(similarities))
         a = similarities[sample_index]
@@ -264,6 +282,8 @@ def score_gallery(np, probe, store, required, *, threshold=None, template_cache=
             "user_id": name, "display_name": meta.get("display_name", name), "hand": meta.get("hand_declared_by_user"),
             "archive_id": meta.get("enrollment_archive_id"), "sample_index": index,
         }
+        if meta.get("source") == "MPD":
+            result["best_match"]["source"] = "MPD"
     return result
 
 
@@ -371,6 +391,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
     import demo_flow
     import enrollment_best_frame
     from enrollment_window_adapter import arm_preview, sync_selection
+    from station_library import list_archives
     from templates import TemplateStore
 
     required = {"algorithm": PIPELINE, "roi_geometry": GEOMETRY, "matcher_runtime_identity": identity}
@@ -427,6 +448,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
         def enrollment_start(self, user_id, display_name, hand, request_token=None):
             # Do not use base refresh semantics to overwrite wrong-version records.
             user_id = demo_flow.safe_user_id(user_id)
+            if re.fullmatch(r"mpd-[0-9]{3}-[lr]", user_id, re.IGNORECASE):
+                raise ValueError("Choose an ID outside the reserved MPD experiment range.")
             if self.store.exists(user_id):
                 require_template(np, *self.store.load(user_id), required)
             return super().enrollment_start(user_id, display_name, hand, request_token)
@@ -446,6 +469,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             self.score_lock = threading.Lock()
             self.encode_lock = threading.Lock()
             self.template_cache = {}
+            self.mpd_store = TemplateStore(root / "mpd_templates")
+            self.mpd_flag = root / ".use-mpd-templates"
             self.last_probe_frame = -1
             profile = feed.capture_profile if feed is not None else "camera-off"
             self.demo = ShadowFlow(profile, lambda: self.capture_demo_feature(enrollment=True, include_candidate=True),
@@ -455,6 +480,91 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
         @property
         def camera(self):
             return self.power.feed
+
+        def mpd_settings(self):
+            names = self.mpd_store.list_template_ids()
+            return {"enabled": self.mpd_flag.is_file(), "available": bool(names), "hands": len(names),
+                    "identities": names}
+
+        def local_verification_records(self):
+            return {(entry["participant"], entry["hand"]): entry
+                    for entry in reversed(list_archives(self.demo.enrollment_archive_root))
+                    if not entry["review_only"]}
+
+        def local_verification_users(self):
+            records = self.local_verification_records()
+            users = []
+            for name in self.demo.store.list_users():
+                metadata = self.demo.store.read_metadata(name)
+                hand = metadata.get("hand_declared_by_user")
+                record = records.get((name, hand))
+                if record is not None:
+                    users.append({"user_id": name, "display_name": record["display_name"], "balance_cents": 0,
+                                  "hand": hand})
+            return users
+
+        @cached_property
+        def mpd_roi_index(self):
+            directory = root.parent / "mpd" / "roi"
+            manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+            groups = {}
+            for sample in manifest["rows"]:
+                relative = sample["file"]
+                match = MPD_ROI_FILE.fullmatch(relative)
+                if match is None:
+                    raise ValueError("Invalid MPD ROI filename in the manifest.")
+                participant, hand = match.groups()
+                groups.setdefault(f"mpd-{participant}-{hand}", []).append((sample["rank"], relative))
+            return {name: tuple(directory / relative for _, relative in sorted(photos))
+                    for name, photos in groups.items()}
+
+        @cached_property
+        def mpd_demo_views(self):
+            path = root.parent / "mpd" / "demo" / "views.json"
+            if not path.is_file():
+                return {}
+            views = json.loads(path.read_text(encoding="utf-8"))
+            return {sample["file"]: {"size": sample["size"], "quad": sample["quad"]} for sample in views
+                    if MPD_ROI_FILE.fullmatch(sample["file"])}
+
+        def mpd_demo_view(self, photo):
+            return self.mpd_demo_views.get(f"{photo.parent.name}/{photo.name}")
+
+        def mpd_roi_photos(self, name):
+            try:
+                return self.mpd_roi_index[name]
+            except KeyError as error:
+                raise FileNotFoundError(name) from error
+
+        def mpd_library_settings(self):
+            settings = self.mpd_settings()
+            try:
+                settings["roi_counts"] = {name: len(photos) for name, photos in self.mpd_roi_index.items()}
+                settings["demo_hands"] = [name for name, photos in self.mpd_roi_index.items()
+                                          if any(self.mpd_demo_view(photo) for photo in photos)]
+            except (OSError, ValueError, KeyError, TypeError):
+                settings["roi_counts"] = {}
+                settings["demo_hands"] = []
+            return settings
+
+        def set_mpd_enabled(self, enabled):
+            if type(enabled) is not bool:
+                raise VerificationUnavailable("Select whether to include the MPD templates.")
+            with self.score_lock, self.demo.lock:
+                if enabled:
+                    names = self.mpd_store.list_template_ids()
+                    if not names:
+                        raise VerificationUnavailable("No MPD templates are installed.")
+                    if set(names) & set(self.demo.store.list_template_ids()):
+                        raise VerificationUnavailable("An MPD ID conflicts with a local enrollment.")
+                    for name in names:
+                        features, metadata = self.mpd_store.load(name)
+                        require_template(np, features, metadata, {**required, "source": "MPD"})
+                    self.mpd_flag.touch(mode=0o600, exist_ok=True)
+                else:
+                    self.mpd_flag.unlink(missing_ok=True)
+                self.previous_winner = None
+                return self.mpd_settings()
 
         def use_camera(self, owner):
             previous = self.camera
@@ -650,10 +760,21 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                 with self.demo.lock:
                     if active_enrollment(self.demo):
                         raise VerificationUnavailable("Capture is in progress. Save or cancel the current session first.")
+                    settings = self.mpd_settings()
+                    if settings["enabled"] and not settings["available"]:
+                        raise VerificationUnavailable("MPD is enabled but its templates are missing. Check the photo library.")
+                    started = time.perf_counter()
                     cutoff = (match_threshold if threshold is None else threshold) if verify else None
+                    local_records = self.local_verification_records()
                     scores = [score_gallery(np, feature, self.demo.store, required, threshold=cutoff,
-                                            template_cache=self.template_cache) for feature in features]
+                                            template_cache=self.template_cache,
+                                            mpd_store=self.mpd_store if settings["enabled"] else None,
+                                            local_records=local_records)
+                              for feature in features]
                     result = scores[0]
+                    if verify:
+                        result.update(gallery_ms=(time.perf_counter() - started) * 1000,
+                                      mpd_enabled=settings["enabled"])
                 if not verify:
                     return result
                 with self.power.lock, camera.lock:
@@ -694,7 +815,7 @@ def build_handler(application, enrollment_html):
     from enrollment_best_frame import ranking_status
     from enrollment_review import mutate, selected_photo
     from enrollment_archive import native_roi_png, review_detail_jpeg
-    from station_library import ArchiveEditError, list_archives, archive_image, delete_archive, edit_archive
+    from station_library import ArchiveEditError, list_archives, archive_image, delete_archive, edit_archive, read_manifest
     from enrollment_window_adapter import start_refill
     from demo_flow import CaptureProcessingFailure
 
@@ -747,7 +868,38 @@ def build_handler(application, enrollment_html):
                                     "acceptance_available": False})
             if route == "/api/demo/users":
                 with application.demo.lock:
-                    return self.respond({"users": application.demo.users()})
+                    return self.respond({"users": application.local_verification_users()})
+            if route == "/api/library/mpd":
+                return self.respond(application.mpd_library_settings())
+            mpd_roi = MPD_ROI_ROUTE.fullmatch(route)
+            if mpd_roi:
+                name, index, kind = mpd_roi.groups()
+                try:
+                    photos = application.mpd_roi_photos(name)
+                    if index is None:
+                        samples = []
+                        for i, photo in enumerate(photos, 1):
+                            sample = {"sample_id": photo.stem, "model": f"{route}/{i}.png"}
+                            view = application.mpd_demo_view(photo)
+                            if view:
+                                sample.update(view)
+                                sample.update({key: f"{route}/{i}/{key}.{ext}" for key, ext in
+                                               (("original", "jpg"), ("preview", "jpg"),
+                                                ("detail", "png"), ("detail-preview", "jpg"))})
+                            samples.append(sample)
+                        return self.respond({"photos": [sample["model"] for sample in samples], "samples": samples})
+                    photo = photos[int(index) - 1]
+                    if kind is None:
+                        return self.image(photo.read_bytes(), "image/png")
+                    if not application.mpd_demo_view(photo):
+                        raise FileNotFoundError(name)
+                    view_kind, suffix = kind.split(".")
+                    path = photo.parents[2] / "demo" / view_kind / f"{photo.stem}.{suffix}"
+                    return self.image(path.read_bytes(), "image/png" if suffix == "png" else "image/jpeg")
+                except (FileNotFoundError, IndexError):
+                    return self.respond({"message": "This MPD ROI is unavailable."}, 404)
+                except (OSError, ValueError, KeyError, TypeError):
+                    return self.respond({"message": "Could not open the MPD ROI library."}, 503)
             if route == "/frame.jpg":
                 try:
                     camera = application.camera
@@ -769,7 +921,7 @@ def build_handler(application, enrollment_html):
                 "/api/station/enroll-remove", "/api/station/enroll-refill", "/api/station/enroll-stop",
                 "/api/station/enroll-select", "/api/station/enroll-save-review",
                 "/api/fpn/score", "/api/fpn/verify", "/api/fpn/camera", "/api/station/camera-sleep", "/api/station/enroll-image",
-                "/api/library/list", "/api/library/image", "/api/library/delete", "/api/library/edit",
+                "/api/library/list", "/api/library/image", "/api/library/delete", "/api/library/edit", "/api/library/mpd",
             }
             if route not in allow:
                 return self.respond({"message": "This station does not support access actions, payments, or writes to legacy templates."}, 404)
@@ -789,6 +941,8 @@ def build_handler(application, enrollment_html):
                     if "threshold" in data and (type(threshold) not in (int, float) or not 0 <= threshold <= 1):
                         return self.respond({"message": "Enter a threshold between 0 and 1."}, 400)
                     return self.respond(application.check_score(verify=True, token=data.get("token"), threshold=threshold))
+                if route == "/api/library/mpd":
+                    return self.respond(application.set_mpd_enabled(data.get("enabled")))
                 flow = application.demo
                 if route.startswith("/api/library/"):
                     root = flow.enrollment_archive_root
@@ -797,6 +951,15 @@ def build_handler(application, enrollment_html):
                             result = {"archives": list_archives(root)}
                         elif route.endswith("/delete"):
                             result = delete_archive(root, data)
+                            if result["remaining"] == 0:
+                                removed = root / ".trash" / data["archive"]
+                                if removed.is_dir():
+                                    record = read_manifest(removed)
+                                    name, hand = record["participant_code"], record["hand"]
+                                    if (not record.get("review_only") and flow.store.exists(name)
+                                            and (name, hand) not in application.local_verification_records()
+                                            and flow.store.read_metadata(name).get("hand_declared_by_user") == hand):
+                                        flow.store.delete(name)
                         elif route.endswith("/edit"):
                             result = edit_archive(root, data)
                         else:

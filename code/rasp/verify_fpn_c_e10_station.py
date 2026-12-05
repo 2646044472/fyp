@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import shutil
 from pathlib import Path
 import tempfile
 import threading
@@ -305,6 +306,17 @@ def main():
                 assert below["best_match"] is None and below["rank1"]["user_id"] == "synthetic"
                 # Two different winners above the threshold do not confirm.
                 app.demo.store.save("opposite", -data, dict(meta, display_name="Opposite"))
+                assert {u["user_id"] for u in http("/api/demo/users")["users"]} == {"synthetic"}
+                time.sleep(.16)
+                assert http("/api/fpn/score", {})["gallery_size"] == 1
+                def photo_group(participant, id):
+                    folder = root / "enrollment_pairs" / id
+                    shutil.copytree(archive_path, folder)
+                    manifest = folder / "manifest.json"
+                    record = json.loads(manifest.read_text())
+                    manifest.write_text(json.dumps(dict(record, participant_code=participant)))
+                    return id
+                opposite_archive = photo_group("opposite", "a" * 32)
                 conflicting_peer.set()
                 pending = verify(0.)
                 assert pending["decision"] == "CONFIRMING" and pending["best_match"] is None
@@ -323,7 +335,10 @@ def main():
                 assert verify(0.)["decision"] in ("CONFIRMING", "MATCH")
                 # Reject a shape-compatible foreign template rather than silently using it.
                 data, meta = app.demo.store.load("synthetic")
+                assert http("/api/library/delete", {"archive": opposite_archive})["remaining"] == 0
+                assert not app.demo.store.exists("opposite")
                 app.demo.store.save("test_wrong_version", data, dict(meta, algorithm="legacy"))
+                wrong_archive = photo_group("test_wrong_version", "b" * 32)
                 time.sleep(.15)  # no duplicate exposure; fail due to wrong template, not age/ID
                 try:
                     sut.score_gallery(np, data[0], app.demo.store, app.demo.gallery.required_metadata)
@@ -332,6 +347,11 @@ def main():
                 else:
                     raise AssertionError("shape-compatible legacy template accepted")
                 http("/api/fpn/score", {}, status=400)
+                http("/api/library/delete", {"archive": wrong_archive})
+                assert not app.demo.store.exists("test_wrong_version")
+                another = photo_group("synthetic", "d" * 32)
+                http("/api/library/delete", {"archive": another})
+                assert app.demo.store.exists("synthetic")
 
                 # A slower session can still select a smaller pool after the timer.
                 t = {"token": "b" * 32}
@@ -366,6 +386,9 @@ def main():
                 assert saved["review_only"] and saved["samples"][0]["review_reason"] == "roi_low_contrast"
                 http("/api/demo/enroll/cancel", t)
                 http("/api/fpn/verify", dict(t, threshold=0.), status=409)
+                http("/api/library/delete", {"archive": archive})
+                assert not app.demo.store.exists("synthetic")
+                assert http("/api/demo/users")["users"] == []
             finally:
                 server.shutdown()
                 server.server_close()
