@@ -255,6 +255,8 @@ def score_gallery(np, probe, store, required, *, threshold=None, template_cache=
                 if revision != template_revision(source, name):
                     raise ValueError("The station template changed while being loaded.")
                 template_cache[name] = (revision, dict(required), template, metadata)
+        if source is store and metadata.get("verification_enabled", True) is False:
+            continue
         if source is store and local_records is not None:
             record = local_records.get((name, metadata.get("hand_declared_by_user")))
             if record is None:
@@ -491,17 +493,31 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                     for entry in reversed(list_archives(self.demo.enrollment_archive_root))
                     if not entry["review_only"]}
 
-        def local_verification_users(self):
+        def local_verification_users(self, *, include_disabled=False):
             records = self.local_verification_records()
             users = []
             for name in self.demo.store.list_users():
                 metadata = self.demo.store.read_metadata(name)
                 hand = metadata.get("hand_declared_by_user")
                 record = records.get((name, hand))
-                if record is not None:
+                enabled = metadata.get("verification_enabled", True)
+                if record is not None and (enabled or include_disabled):
                     users.append({"user_id": name, "display_name": record["display_name"], "balance_cents": 0,
-                                  "hand": hand})
+                                  "hand": hand, "verification_enabled": enabled})
             return users
+
+        def set_local_enabled(self, name, hand, enabled):
+            if type(enabled) is not bool or not isinstance(name, str) or hand not in ("left", "right"):
+                raise ValueError("Invalid local template setting.")
+            if (name, hand) not in self.local_verification_records() or not self.demo.store.exists(name):
+                raise ValueError("This hand has no active enrollment record.")
+            features, metadata = self.demo.store.load(name)
+            if metadata.get("hand_declared_by_user") != hand:
+                raise ValueError("The enrolled hand has changed.")
+            if metadata.get("verification_enabled", True) != enabled:
+                self.demo.store.save(name, features, {**metadata, "verification_enabled": enabled})
+                self.template_cache.pop(name, None)
+            return {"enabled": enabled}
 
         @cached_property
         def mpd_roi_index(self):
@@ -921,7 +937,7 @@ def build_handler(application, enrollment_html):
                 "/api/station/enroll-remove", "/api/station/enroll-refill", "/api/station/enroll-stop",
                 "/api/station/enroll-select", "/api/station/enroll-save-review",
                 "/api/fpn/score", "/api/fpn/verify", "/api/fpn/camera", "/api/station/camera-sleep", "/api/station/enroll-image",
-                "/api/library/list", "/api/library/image", "/api/library/delete", "/api/library/edit", "/api/library/mpd",
+                "/api/library/list", "/api/library/local-enabled", "/api/library/image", "/api/library/delete", "/api/library/edit", "/api/library/mpd",
             }
             if route not in allow:
                 return self.respond({"message": "This station does not support access actions, payments, or writes to legacy templates."}, 404)
@@ -948,7 +964,10 @@ def build_handler(application, enrollment_html):
                     root = flow.enrollment_archive_root
                     with flow.lock:
                         if route.endswith("/list"):
-                            result = {"archives": list_archives(root)}
+                            result = {"archives": list_archives(root),
+                                      "local_templates": application.local_verification_users(include_disabled=True)}
+                        elif route.endswith("/local-enabled"):
+                            result = application.set_local_enabled(data.get("user_id"), data.get("hand"), data.get("enabled"))
                         elif route.endswith("/delete"):
                             result = delete_archive(root, data)
                             if result["remaining"] == 0:

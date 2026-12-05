@@ -317,6 +317,18 @@ def main():
                     manifest.write_text(json.dumps(dict(record, participant_code=participant)))
                     return id
                 opposite_archive = photo_group("opposite", "a" * 32)
+                toggle = {"user_id":"synthetic", "hand":"left", "enabled":False}
+                listing = http("/api/library/list", {})
+                assert all(row["verification_enabled"] for row in listing["local_templates"])
+                http("/api/library/local-enabled", toggle)
+                disabled = next(row for row in http("/api/library/list", {})["local_templates"] if row["user_id"]=="synthetic")
+                assert not disabled["verification_enabled"] and app.demo.store.exists("synthetic")
+                time.sleep(.16)
+                assert http("/api/fpn/score", {})["gallery_size"] == 1
+                assert "synthetic" not in {row["user_id"] for row in http("/api/demo/users")["users"]}
+                http("/api/library/local-enabled", dict(toggle, enabled=True))
+                time.sleep(.16)
+                assert http("/api/fpn/score", {})["gallery_size"] == 2
                 conflicting_peer.set()
                 pending = verify(0.)
                 assert pending["decision"] == "CONFIRMING" and pending["best_match"] is None

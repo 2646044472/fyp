@@ -45,6 +45,7 @@ button.secondary{background:#eef4fa;color:#204a6c;border-color:var(--edge)}butto
 #mpd-identities{max-height:36rem;overflow:auto}
 .mpd-photos{grid-template-columns:repeat(auto-fill,minmax(108px,1fr))}
 .mpd-photos .photo{aspect-ratio:1}
+.template-choice{float:right;display:inline-flex;align-items:center;gap:6px;margin-left:10px;cursor:pointer}.template-choice input{width:auto;margin:0;accent-color:var(--blue)}
 .archive-toolbar{margin-top:12px}
 #archive-editor{width:min(470px,94vw)}
 #archive-edit-form .fields{grid-template-columns:1fr}
@@ -1308,7 +1309,9 @@ async function removeSavedPhotos(archive, index) {
 async function library() {
   const active = new Set(Array.from($('archives').querySelectorAll('details[open]'), item => item.dataset.archive));
   try {
-    const {archives} = await request('/api/library/list',{});
+    const {archives,local_templates} = await request('/api/library/list',{});
+    const templates = new Map(local_templates.map(template => [template.user_id,template]));
+    const switches = new Map();
     const rows = archives.map(archive => {
       const details = document.createElement('details'), label = document.createElement('summary');
       details.className = 'library-item';
@@ -1317,6 +1320,35 @@ async function library() {
         archive.display_name + ' · ' + archive.participant;
       label.textContent = (archive.review_only?'Review batch · ':'') + identity + ' · ' + handing(archive.hand) + ' · ' +
         new Date(archive.saved).toLocaleString() + ' · ' + archive.samples.length + ' photos';
+      const template = templates.get(archive.participant);
+      if (!archive.review_only && template && template.hand === archive.hand) {
+        const choice = document.createElement('label'), input = document.createElement('input');
+        choice.className = 'template-choice';
+        input.type = 'checkbox';
+        input.checked = template.verification_enabled;
+        input.setAttribute('aria-label', 'Use ' + identity + ' · ' + handing(archive.hand) + ' in verification');
+        const peers = switches.get(template.user_id) || [];
+        peers.push(input);
+        switches.set(template.user_id, peers);
+        choice.prepend(input, 'Use in verification');
+        choice.onclick = event => event.stopPropagation();
+        input.onchange = async () => {
+          const enabled = input.checked;
+          peers.forEach(box => {box.checked = enabled; box.disabled = true;});
+          try {
+            const result = await request('/api/library/local-enabled',{user_id:template.user_id,hand:template.hand,enabled});
+            template.verification_enabled = result.enabled;
+          } catch (error) {
+            const feedback = $('library-feedback');
+            feedback.hidden = false;
+            feedback.textContent = error.message;
+            await library();
+          } finally {
+            peers.forEach(box => {box.checked = template.verification_enabled; box.disabled = false;});
+          }
+        };
+        label.prepend(choice);
+      }
       details.append(label);
       details.ontoggle = () => {
         if (!details.open || details.children.length > 1) return;
