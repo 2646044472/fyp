@@ -63,6 +63,23 @@ tablet camera or APK is needed. All balances and orders are simulated MOP.
   explicitly confirm a fresh order. The receipt's display clears after
   25 seconds. The ledger continues to hold the actual transaction.
 
+### Restarting only the tablet web service
+
+Keep the same trusted URL, TLS certificate, service keys and SQLite path.
+Leave the Pi reader running while restarting the tablet web service. If
+registration was paused, reopen the same operator session, check the
+current capture and resume it; do not create another wallet. If checkout
+was open, return to the same browser tab and check the existing order.
+If a payment attempt lost its connection, read its status before asking
+for another scan. An already-paid order shows the original receipt; it
+must never start the reader again.
+
+The loopback integration test restarts the actual tablet web process
+during a paused capture, a pending order and after settlement. It
+recovers the same capture identifier and receipt and finds one simulated
+debit. It does not simulate removing power from the Pi, switching the
+hotspot, or replacing its physical camera.
+
 ## One-time Pi setup
 
 Keep the [FPN + C E10 station](../../../code/rasp/fpn-c-e10-station.md) on

@@ -175,7 +175,7 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5, tls=False, tablet_only=Fals
         else:
             args = [sys.executable,'-m','uvicorn','backend.main:app','--host','127.0.0.1',
                     '--port',str(app_port),*tls_args]
-        backend = subprocess.Popen(args, cwd=root, env=environment, stdout=log, stderr=log)
+        backend = None
         operator = httpx.Client(trust_env=False, base_url=origin,verify=verify,timeout=50)
         wallet = httpx.Client(trust_env=False, base_url=origin,verify=verify,timeout=10)
         direct = httpx.Client(trust_env=False, base_url=f'http://127.0.0.1:{station_port}',timeout=10)
@@ -194,32 +194,54 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5, tls=False, tablet_only=Fals
             assert record['id'] == prepared['id']
             return email,'/api/merchant/enrollments/'+prepared['id']
 
+        def stop_backend():
+            nonlocal backend
+            if backend is None:
+                return
+            backend.terminate()
+            try:
+                backend.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                backend.kill()
+                backend.wait(timeout=10)
+            backend = None
+
+        def start_backend():
+            nonlocal backend
+            assert backend is None
+            backend = subprocess.Popen(args, cwd=root, env=environment, stdout=log, stderr=log)
+            path, expected = ('/api/pad/session', 401) if tablet_only else ('/api/ready', 200)
+            with httpx.Client(trust_env=False, base_url=origin, verify=verify, timeout=1) as probe:
+                for _ in range(100):
+                    if backend.poll() is not None:
+                        pytest.fail('Backend exited: '+(tmp_path/'backend.log').read_text())
+                    try:
+                        if probe.get(path).status_code == expected:
+                            return backend.pid
+                    except httpx.HTTPError:
+                        pass
+                    time.sleep(.1)
+            pytest.fail('Backend did not become ready')
+
+        def restart_backend():
+            old = backend.pid
+            stop_backend()
+            new = start_backend()
+            assert old != new, 'Expected a new process'
+            return old, new
+
         try:
-            for _ in range(100):
-                if backend.poll() is not None:
-                    pytest.fail('Backend exited: '+(tmp_path/'backend.log').read_text())
-                try:
-                    if ((tablet_only and operator.get('/api/pad/session').status_code == 401)
-                            or (not tablet_only and operator.get('/api/ready').status_code == 200)):
-                        break
-                except httpx.HTTPError:
-                    pass
-                time.sleep(.1)
-            else:
-                pytest.fail('Backend did not become ready')
+            start_backend()
             if not tablet_only:
                 post(operator,'/api/merchant/session',{'key':operator_key})
             yield SimpleNamespace(origin=origin, operator_key=operator_key, holder=holder,
                 operator=operator, wallet=wallet, direct=direct, post=post, make_customer=make_customer,
                 start_station=start_station, stop_station=stop_station, runtime=runtime,
-                scene=scene, station=station, database=database, verify=verify)
+                scene=scene, station=station, database=database, verify=verify,
+                restart_backend=restart_backend)
         finally:
             operator.close(); wallet.close(); direct.close()
-            backend.terminate()
-            try:
-                backend.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                backend.kill(); backend.wait(timeout=10)
+            stop_backend()
             log.close()
             stop_station()
             demo_flow.enrollment_quality_issue = original_quality
