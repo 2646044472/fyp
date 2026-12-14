@@ -23,9 +23,13 @@ def login(stack):
     return client
 
 
-def new_capture():
+def new_wallet():
     return {"email": uuid4().hex + "@example.test", "password": "test-only-123", "name": "Synthetic visitor",
-            "hand": "left", "create": True, "capture_consent": True}
+            "action": "create", "accept_simulated": True}
+
+
+def new_capture():
+    return {"hand": "left", "capture_consent": True}
 
 
 def test_reader_role_preview_handoff_and_no_charge(tmp_path, monkeypatch):
@@ -37,17 +41,30 @@ def test_reader_role_preview_handoff_and_no_charge(tmp_path, monkeypatch):
             assert pad.get(route).status_code == 401
         post(pad, "/api/kiosk/session", {"key": key}, 403)
         assert pad.get(P + "/records", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+        post(pad, P + "/capture", new_capture(), 409)
         post(pad, P + "/capture", dict(new_capture(), capture_consent=False), 422)
         post(pad, P + "/capture", dict(new_capture(), token="no"), 422)
-        post(pad, P + "/capture", dict(new_capture(), name=" "), 422)
-        info = new_capture()
-        item = post(pad, P + "/capture", info)
+        info = new_wallet()
+        post(pad, P + "/wallet", dict(info, name=" "), 422)
+        post(pad, P + "/wallet", dict(info, accept_simulated=False), 422)
+        wallet = post(pad, P + "/wallet", info)["wallet"]
+        assert wallet["balance"] == 50000 and wallet["palm"] == "unregistered"
+        assert wallet["activity"][0]["label"] == "Opening credit"
+        assert info["email"] not in str(wallet) and info["password"] not in str(wallet)
+        assert other.get(P + "/wallet").json()["wallet"] is None
+        post(other, P + "/wallet", dict(info, action="open", password="incorrect-1234"), 401)
+        assert stack.holder.app.camera is None
+        with sqlite3.connect(stack.database) as db:
+            assert db.execute("SELECT COUNT(*) FROM users WHERE consent=1").fetchone() == (0,)
+        item = post(pad, P + "/capture", new_capture())
         assert item["state"] == "collecting" and item["required"] == 10
         capture = P + "/capture/" + item["run"] + "/"
         image = P + "/preview/" + item["run"]
         assert set(item) == {"state", "hand", "run", "selected", "required", "eligible", "preview_ms",
                              "warming", "remaining_ms", "can_select"}
-        post(other, P + "/capture", dict(info, create=False), 409)
+        post(other, P + "/wallet", dict(info, action="open"))
+        post(other, P + "/capture", new_capture(), 409)
+        assert pad.delete(P + "/wallet", headers={"Origin":stack.origin}).status_code == 409
         post(other, capture + "cancel", expected=409)
         assert other.get(image).status_code == 409
         assert stack.direct.post("/api/station/pad-preview", json={"token": "0"*32}).status_code == 400
@@ -83,6 +100,7 @@ def test_reader_role_preview_handoff_and_no_charge(tmp_path, monkeypatch):
         stack.holder.drop_commit = True
         post(pad, capture + "commit?hand=left", expected=503)
         assert pad.get(P + "/capture").json()["state"] == "enrolled"
+        assert pad.get(P + "/wallet").json()["wallet"]["palm"] == "installed"
         assert pad.get(image).status_code == 409
         post(pad, capture + "commit?hand=left", expected=409)
         assert post(pad, P + "/verify") == {"state":"matched"}
@@ -107,6 +125,9 @@ def test_reader_role_preview_handoff_and_no_charge(tmp_path, monkeypatch):
         with sqlite3.connect(stack.database) as db:
             assert db.execute("SELECT count(*) FROM payment_intents").fetchone() == (0,)
             assert db.execute("SELECT count(*) FROM orders").fetchone() == (0,)
+        assert pad.delete(P + "/wallet", headers={"Origin":stack.origin}).status_code == 200
+        assert pad.get(P + "/wallet").json()["wallet"] is None
+        assert pad.get(P + "/capture").json()["state"] == "idle"
         assert pad.delete(P + "/session", headers={"Origin":stack.origin}).status_code == 200
         assert pad.get(P + "/records").status_code == 401
         post(pad, "/api/kiosk/session", {"key": key})
@@ -116,10 +137,12 @@ def test_reader_role_preview_handoff_and_no_charge(tmp_path, monkeypatch):
 
 def test_reader_pause_cancel_revoke_and_offline(tmp_path):
     with real_stack(tmp_path, tls=True) as stack, closing(login(stack)) as pad:
+        stack.post(pad, P + "/wallet", new_wallet())
         current = stack.post(pad, P + "/capture", new_capture())
         path = P + "/capture/" + current["run"]
         assert stack.post(pad, path + "/cancel")["state"] == "cancelled"
         assert stack.holder.app.camera is None
+        stack.post(pad, P + "/wallet", new_wallet())
         newer = stack.post(pad, P + "/capture", new_capture())
         stack.post(pad, path + "/step", expected=409)
         image = P + "/preview/" + newer["run"]

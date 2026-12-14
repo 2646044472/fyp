@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight, ArrowUpRight, Camera, Check, ChevronRight, CircleAlert, CircleCheck, Coffee, Database,
-  Hand, LayoutDashboard, Lock, Pause, Play, RefreshCw, Scan, ScanLine, ShieldCheck, X,
+  Hand, LayoutDashboard, Lock, Pause, Play, RefreshCw, Scan, ScanLine, ShieldCheck, Wallet as WalletIcon, X,
 } from 'lucide-react'
 import { api, ApiError } from '../../packages/api-client'
 import { Brand, money, stamp } from '../../packages/ui'
 import { Button } from '../../packages/ui/button'
+import { AccountForm, AccountPanel, ConfirmCapture, type WalletInput, type WalletView } from './Account'
 import './pad.css'
 
-type View = 'Overview' | 'Capture' | 'Verify' | 'Records'
+type View = 'Overview' | 'Capture' | 'Verify' | 'Wallet' | 'Records'
 type Capture = {
   state:'idle' | 'prepared' | 'collecting' | 'partial' | 'ready' | 'enrolled' | 'cancelled' | 'expired'
   run?: string; hand?: 'left' | 'right'; required: number; eligible: number; selected: number[]
@@ -19,7 +20,7 @@ type Summary = {
   wallets: number; linked: number; installed: number | null
   orders: {ref:string; amount:number; created_at:string; status:string; items:string[]}[]
 }
-const navigation = { Overview: LayoutDashboard, Capture: Camera, Verify: ScanLine, Records: Database }
+const navigation = { Overview: LayoutDashboard, Capture: Camera, Verify: ScanLine, Wallet: WalletIcon, Records: Database }
 const statusText = {
   idle: ['Check a palm', 'Start the reader, then hold the registered hand over the Pi camera.'],
   scanning: ['Hold your palm still', 'Keep your palm facing the reader. The scan stops automatically.'],
@@ -76,7 +77,7 @@ export default function Pad() {
   const [scan,setScan] = useState<Verify>({state:'idle'})
   const [error,setError] = useState('')
   const [busy,setBusy] = useState(false)
-  const [create,setCreate] = useState(true)
+  const [account,setAccount] = useState<WalletView|null>(null)
   const [visible,setVisible] = useState(!document.hidden)
   const sequence = useRef(0)
   const running = scan.state === 'scanning'
@@ -87,7 +88,7 @@ export default function Pad() {
 
   function locked() {
     ++sequence.current
-    setInfo(null); setCap(null); setScan({state:'idle'})
+    setInfo(null); setAccount(null); setCap(null); setScan({state:'idle'})
     setGate('locked'); setView('Overview'); setBusy(false)
   }
 
@@ -106,17 +107,17 @@ export default function Pad() {
       const auth = await api<{verify:Verify}>('/pad/session')
       if (sequence.current !== id) return
       setScan(auth.verify)
-      const [records,capture] = await Promise.all([
-        api<Summary>('/pad/records'),api<Capture>('/pad/capture')
+      const [records,capture,wallet] = await Promise.all([
+        api<Summary>('/pad/records'),api<Capture>('/pad/capture'),api<WalletView>('/pad/wallet')
       ])
       if (sequence.current !== id) return
-      setInfo(records); setCap(capture); setGate('open')
-      if (active(capture) || capture.state === 'enrolled') setView('Capture')
+      setInfo(records); setAccount(wallet); setCap(capture); setGate('open')
+      if (active(capture)) setView('Capture')
       if (auth.verify.state === 'scanning') setView('Verify')
     } catch (e) {
       if (sequence.current !== id) return
       if (e instanceof ApiError && e.status === 401) { locked(); return }
-      setGate('offline'); problem(e)
+      setAccount(null); setGate('offline'); problem(e)
     }
   }
 
@@ -155,27 +156,60 @@ export default function Pad() {
     if (busy || running || (occupied && next !== 'Capture')) return
     setView(next); setError('')
     if (next === 'Records' || next === 'Overview') void records()
+    if (next === 'Wallet' || next === 'Capture') void refreshWallet()
     if (next === 'Verify') setScan({state:'idle'})
     if (next === 'Capture' && !occupied) setCap(null)
   }
 
-  async function start(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const body = {
-      create, name: form.get('name') || '', email: form.get('email'), password: form.get('password'),
-      hand: form.get('hand'), capture_consent: form.get('consent') === 'on'
+  async function refreshWallet() {
+    const id = sequence.current
+    try {
+      const data = await api<WalletView>('/pad/wallet')
+      if (id === sequence.current) setAccount(data)
+    } catch (e) {
+      if (id === sequence.current) { setAccount(null); problem(e) }
     }
-    event.currentTarget.reset()
+  }
+
+  async function openWallet(body:WalletInput) {
     const id = ++sequence.current
     setBusy(true); setError('')
     try {
-      const data = await api<Capture>('/pad/capture','POST',body)
+      const data = await api<WalletView>('/pad/wallet','POST',body)
+      if (id === sequence.current) { setAccount(data); void records() }
+    } catch (e) {
+      if (id === sequence.current) {
+        problem(e)
+        if (!(e instanceof ApiError)) void refreshWallet()
+      }
+    } finally { if (id === sequence.current) setBusy(false) }
+  }
+
+  async function closeWallet() {
+    const id = ++sequence.current
+    setBusy(true); setError('')
+    try {
+      await api('/pad/wallet','DELETE')
+      if (id === sequence.current) {
+        setAccount(old => old && {...old,wallet:null}); setCap(null)
+      }
+    } catch (e) { if (id === sequence.current) problem(e) }
+    finally { if (id === sequence.current) setBusy(false) }
+  }
+
+  async function start(hand:string, consent:boolean) {
+    const id = ++sequence.current
+    setBusy(true); setError('')
+    try {
+      const data = await api<Capture>('/pad/capture','POST',{hand,capture_consent:consent})
       if (id === sequence.current) setCap(data)
     } catch (e) {
       if (id === sequence.current) {
         problem(e)
-        if (!(e instanceof ApiError) || e.status >= 500 || e.status === 409) await recover()
+        if (!(e instanceof ApiError) || e.status >= 500 || e.status === 409) {
+          void refreshWallet()
+          await recover()
+        }
       }
     } finally { if (id === sequence.current) setBusy(false) }
   }
@@ -201,7 +235,7 @@ export default function Pad() {
       const data = await api<Capture>('/pad/capture/' + cap.run + '/' + command, 'POST')
       if (id === sequence.current) {
         setCap(data)
-        if (data.state === 'enrolled') void records()
+        if (data.state === 'enrolled') { void records(); void refreshWallet() }
       }
     } catch (e) { if (id === sequence.current) problem(e) }
     finally { if (id === sequence.current) setBusy(false) }
@@ -209,7 +243,7 @@ export default function Pad() {
 
   useEffect(() => {
     if (gate !== 'open' || !visible || view !== 'Capture' || busy || error || !collecting) return
-    const timer = window.setTimeout(() => void action(cap?.can_select ? 'select' : 'step', true), 320)
+    const timer = window.setTimeout(() => void action('step', true), 320)
     return () => window.clearTimeout(timer)
   },[gate,visible,view,busy,error,cap])
 
@@ -239,7 +273,10 @@ export default function Pad() {
       const id = sequence.current
       try {
         const auth = await api<{verify:Verify}>('/pad/session')
-        if (id === sequence.current && running && auth.verify.state !== 'idle') setScan(auth.verify)
+        if (id === sequence.current) {
+          if (running && auth.verify.state !== 'idle') setScan(auth.verify)
+          if (view === 'Wallet' || (view === 'Capture' && !occupied && !busy)) void refreshWallet()
+        }
       } catch (e) {
         if (id !== sequence.current) return
         if (running) setScan({state:'unavailable'})
@@ -247,7 +284,7 @@ export default function Pad() {
       }
     }, running ? 1000 : 12000)
     return () => window.clearInterval(timer)
-  },[gate,running,visible])
+  },[gate,running,visible,view,occupied,busy])
 
   async function verify(cancel = false) {
     const id = ++sequence.current
@@ -299,24 +336,29 @@ export default function Pad() {
       <button className="pd-end" onClick={lock} disabled={busy}><Lock size={19}/> Lock reader</button>
     </aside>
     <div className="pd-area">
-      <header className="pd-between"><div><div className="pd-kicker">PI READER</div><h1>{view}</h1></div>
+      <header className="pd-between"><div><h1>{view === 'Capture' ? 'Register palm' : view === 'Records' ? 'Sales records' : view}</h1></div>
         <div className="pd-location"><span className={'pd-dot ' + (connected ? 'pd-on' : '')}/>
-          {connected ? 'Pi connected' : 'Check reader'}<span> / </span>Operator</div>
+          {connected ? 'Pi connected' : 'Check reader'}</div>
       </header>
       {alert}
       {view === 'Overview' && <>
         <div className="pd-tiles">
           <button onClick={() => move('Capture')} className="pd-tile pd-main">
-            <Camera size={34}/><h2>Register a palm</h2><p>Capture and review photos from the Pi camera.</p>
-            <ArrowRight size={23}/>
+            <Camera size={28}/><h2>Register a palm</h2><p>Use the Pi camera.</p><ArrowRight size={20}/>
           </button>
           <button onClick={() => move('Verify')} className="pd-tile">
-            <ScanLine size={34}/><h2>Test verification</h2><p>Check a registered palm without creating an order.</p>
-            <ArrowRight size={23}/>
+            <ScanLine size={28}/><h2>Test verification</h2><p>Check a hand without charging.</p><ArrowRight size={20}/>
+          </button>
+          <button onClick={() => move('Wallet')} className="pd-tile">
+            <WalletIcon size={28}/><h2>Find a wallet</h2><p>See a visitor’s balance and activity.</p><ArrowRight size={20}/>
           </button>
         </div>
         {summary}
       </>}
+      {view === 'Wallet' && (account?.wallet ?
+        <AccountPanel wallet={account.wallet} close={closeWallet} refresh={refreshWallet}
+          next={() => move(account.wallet?.palm === 'installed' ? 'Verify' : 'Capture')}/> :
+        <AccountForm key="wallet-form" onSubmit={openWallet} busy={busy} starting={account?.starting_credit} forCapture={false}/>)}
       {view === 'Records' && <>{summary}
         <section className="pd-orders"><div className="pd-between"><h2>Recent orders</h2><span>Simulated funds</span></div>
           {info?.orders.length ? info.orders.map(order => <div className="pd-order" key={order.ref}>
@@ -328,32 +370,20 @@ export default function Pad() {
         {cap?.state === 'enrolled' ? <section className="pd-outcome">
           <div className="pd-orb pd-yes"><Check size={56}/></div><h2>Palm registered</h2>
           <p>{hand} hand saved on this Pi and linked to the wallet.</p>
-          <div className="pd-actions"><Button variant="secondary" onClick={() => setCap(null)}>Next visitor</Button>
+          <div className="pd-actions"><Button variant="secondary" onClick={closeWallet}>Next visitor</Button>
+            <Button variant="secondary" onClick={() => move('Wallet')}>View wallet</Button>
             <Button onClick={() => move('Verify')}>Verify now <ArrowRight size={20}/></Button></div>
-        </section> : !occupied ? <section className="pd-setup">
-          <div className="pd-guide"><Camera size={32}/><h2>Register at the reader</h2>
-            <p>Choose the wallet and hand. The Pi camera will capture for at least one minute.</p>
-            <div className="pd-notice"><ShieldCheck size={22}/><span>Review the ten selected photos before saving. Nothing is charged.</span></div>
-          </div>
-          <form className="pd-form" onSubmit={start} autoComplete="off">
-            {cap?.state === 'cancelled' && <p>Capture discarded. The existing wallet is unchanged.</p>}
-            {cap?.state === 'expired' && <p>Capture expired. Check the wallet before starting again.</p>}
-            <div className="pd-segment">{['New wallet','Existing wallet'].map((label,i) =>
-              <button key={label} type="button" aria-pressed={create === !i} onClick={() => setCreate(!i)}>{label}</button>)}</div>
-            <div className="pd-fields">
-              {create && <label>Name<input name="name" maxLength={80} required/></label>}
-              <label>Registered hand<select name="hand" defaultValue="left"><option value="left">Left hand</option>
-                <option value="right">Right hand</option></select></label>
-            </div>
-            <label>Wallet email<input name="email" type="email" maxLength={254} required autoComplete="off"/></label>
-            <label>Wallet password<input name="password" type="password" minLength={8} maxLength={128} required autoComplete="new-password"/></label>
-            <label className="pd-consent"><input type="checkbox" name="consent" required/>
-              <span>The visitor agrees to simulated wallet use, live previews and local storage of photos, palm crops and a template on the Pi.</span></label>
-            <Button disabled={busy}>{busy ? 'Connecting…' : 'Start capture'} <ArrowRight size={19}/></Button>
-          </form>
-        </section> : cap && <section className={'pd-capture' + (cap.state === 'ready' ? ' pd-review' : '')}>
+        </section> : !occupied ? <>
+          {cap?.state === 'cancelled' && <p>Capture discarded. The wallet was not changed.</p>}
+          {cap?.state === 'expired' && <p>Capture expired. Open the wallet again before retrying.</p>}
+          {account?.wallet ?
+            <ConfirmCapture wallet={account.wallet} cancel={closeWallet} capture={start}
+              verify={() => move('Verify')} busy={busy}/> :
+            <AccountForm key="capture-form" onSubmit={openWallet} busy={busy}
+              starting={account?.starting_credit} forCapture/>}
+        </> : cap && <section className={'pd-capture' + (cap.state === 'ready' ? ' pd-review' : '')}>
           {cap.state === 'ready' ? <>
-            <div className="pd-between"><h2>Review ten photos</h2><p>{hand} hand · Tap × to retake</p></div>
+            <div className="pd-between"><h2>Review ten photos</h2><p>{hand} hand · Remove a photo to retake it.</p></div>
             <div className="pd-gallery">{visible && !error && cap.selected.map((frame,index) =>
               <div key={frame}><Preview run={cap.run!} frame={frame}/><button aria-label={'Remove photo ' + (index+1)}
                 disabled={busy} onClick={() => action('remove?frame='+frame)}><X size={18}/></button></div>)}</div>
@@ -363,20 +393,22 @@ export default function Pad() {
                 {busy ? 'Saving…' : 'Save ' + cap.hand + ' palm'} <Check size={20}/></Button>
             </div>
           </> : <>
-            <div className="pd-live">{visible && !error && collecting && !cap.can_select ?
-              <Preview run={cap.run!}/> : <div className="pd-missing"><Camera size={40}/>Camera preview paused</div>}</div>
+            <div className="pd-live">{visible && !error && collecting ?
+              <Preview run={cap.run!}/> : <div className="pd-missing"><Camera size={40}/><span>{error ? 'Preview disconnected' : cap.can_select ? 'Preparing previews' : 'Preview paused'}</span></div>}</div>
             <div className="pd-instructions">
               <div className="pd-kicker">{hand.toUpperCase()} HAND</div>
               <h2>{error ? 'Check the connection' : cap.state === 'partial' ? 'Capture paused' : cap.state === 'prepared' ? 'Reader ready' :
                 cap.warming ? 'Opening camera' : cap.preview_ms ? 'Center your palm' :
-                cap.can_select ? 'Selecting photos' : 'Keep your palm in view'}</h2>
+                cap.can_select ? 'Ready to select photos' : 'Keep your palm in view'}</h2>
               <p>{error ? 'Reconnect before continuing this capture.' : cap.preview_ms ? 'Capture starts in ' + Math.ceil(cap.preview_ms/1000) + 's' :
-                cap.can_select ? 'Preparing your review.' :
+                cap.can_select ? 'Select the ten clearest photos, or keep capturing.' :
                 cap.remaining_ms > 0 ? Math.ceil(cap.remaining_ms/1000) + 's left to find the clearest ten.' :
                 'The reader needs ten clear photos.'}</p>
               <div className="pd-progress"><b>{error && 'Last update: '}{cap.eligible} / {cap.required} eligible</b>
                 <progress value={cap.eligible} max={cap.required}/></div>
-              <Button disabled={busy || !!error} onClick={() => action(collecting ? 'pause' : cap.state === 'prepared' ? 'start' : 'resume')}>
+              {cap.can_select && <Button disabled={busy || !!error} onClick={() => action('select')}>Select ten photos<ArrowRight size={18}/></Button>}
+              <Button variant={cap.can_select ? 'secondary' : 'default'} disabled={busy || !!error}
+                onClick={() => action(collecting ? 'pause' : cap.state === 'prepared' ? 'start' : 'resume')}>
                 {collecting ? <><Pause size={19}/>Pause capture</> : <><Play size={19}/>Resume capture</>}</Button>
               <Button variant="secondary" disabled={busy} onClick={() => action('cancel')}>Cancel capture</Button>
             </div>

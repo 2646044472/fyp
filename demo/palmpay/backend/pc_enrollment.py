@@ -34,19 +34,28 @@ def pending(db, uid):
 
 @router.post("")
 def prepare(data: EnrollmentStart):
-    station = isinstance(service.provider, service.StationProvider)
-    if station:
-        service.station_provider()
-    else:
-        service.demo_enabled()
-    service.require(data.hand in ('left', 'right') and data.capture_consent, 422,
-                    "Choose a hand and confirm the customer's capture consent.")
+    service.require(data.capture_consent, 422, "Confirm the customer's capture consent.")
+    return prepare_authorized(credential_uid(data), data.hand)
+
+
+def credential_uid(data: service.Credentials):
     with service.Session() as db:
         user = db.scalar(service.select(User).where(User.email == data.email.lower()))
         salt, expected = user.password.split(':') if user else ('00' * 16, '0' * 128)
         valid = hmac.compare_digest(service.password_hash(data.password, salt), expected)
         service.require(user and valid, 401, 'Incorrect customer email or password.')
-        uid = user.id
+        return user.id
+
+
+def prepare_authorized(uid, hand):
+    """Only verified counter callers may bind the current consent and hand."""
+    station = isinstance(service.provider, service.StationProvider)
+    if station:
+        service.station_provider()
+    else:
+        service.demo_enabled()
+    service.require(hand in ('left', 'right'), 422, "Choose a hand.")
+    with service.Session() as db:
         palm = db.get(PalmEnrollment, uid)
         service.require(not service.active_enrollment(palm, station), 409,
                         'This customer already has a registered palm.')
@@ -61,15 +70,15 @@ def prepare(data: EnrollmentStart):
         service.require(not service.active_enrollment(palm, station), 409,
                         'This customer already has a registered palm.')
         if not palm:
-            palm = PalmEnrollment(user_id=uid, hand=data.hand)
+            palm = PalmEnrollment(user_id=uid, hand=hand)
             db.add(palm)
         if not (palm.pending_identity and palm.pairing_code and len(palm.pairing_code) == 32
                 and palm.expires_at and palm.expires_at > time.time()):
             palm.pending_identity = 'pp_' + service.new_id()
             palm.pairing_code = service.new_id()
             palm.expires_at = int(time.time()) + 1800
-            palm.hand = data.hand
-        service.require(palm.hand == data.hand, 409, 'Resume the original hand or cancel that enrollment first.')
+            palm.hand = hand
+        service.require(palm.hand == hand, 409, 'Resume the original hand or cancel that enrollment first.')
         user.consent = True
         service.audit(db, 'counter_capture_consent', uid)
         return {'id':uid, 'name':user.name, 'hand':palm.hand}

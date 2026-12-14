@@ -111,6 +111,7 @@ OPERATOR_KEY = os.getenv("PALMPAY_OPERATOR_KEY", "")
 DEMO = os.getenv("PALMPAY_DEMO", "0") == "1"
 TTL = int(os.getenv("PALMPAY_INTENT_TTL", "120"))
 TOPUP = 10000
+STARTING_DEMO_FUNDS = 50000
 COOKIES = {"wallet": "palm_wallet", "merchant": "palm_merchant"}
 
 class Credentials(BaseModel):
@@ -329,22 +330,29 @@ def capabilities():
 def register(data: Registration, response: Response):
     require(data.name.strip(), 422, "Enter your name.")
     require(data.consent, 422, "Review and accept the demo terms.")
+    return {"id": register_account(data, consent=True, response=response)}
+
+
+def register_account(data: Registration, *, consent: bool, response: Response | None = None):
+    """Create a demo ledger once. A counter wallet does not imply palm consent."""
+    require(data.name.strip(), 422, "Enter your name.")
     salt = secrets.token_hex(16)
     hashed = password_hash(data.password, salt)
     uid = new_id()
     try:
         with write() as db:
             db.add(User(id=uid, email=data.email.lower(), name=data.name.strip(),
-                        password=f"{salt}:{hashed}", consent=True))
+                        password=f"{salt}:{hashed}", consent=consent))
             db.flush()
             wallet = Wallet(id=uid, user_id=uid, balance=0)
             db.add(wallet)
             db.flush()
-            credit(db, wallet, 50000, "WELCOME")
-            issue(db, response, "wallet", uid)
+            credit(db, wallet, STARTING_DEMO_FUNDS, "WELCOME")
+            if response is not None:
+                issue(db, response, "wallet", uid)
     except IntegrityError:
         raise HTTPException(409, "An account already uses this email.")
-    return {"id": uid}
+    return uid
 
 @app.post("/api/auth/login")
 def login(data: Credentials, response: Response):
@@ -784,4 +792,3 @@ if dist.is_dir():
         if path == "" or path.split("/")[0] in ("wallet", "merchant", "kiosk", "pad"):
             return FileResponse(dist / "index.html")
         raise HTTPException(404)
-

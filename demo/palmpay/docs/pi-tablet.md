@@ -1,146 +1,215 @@
-# Use one tablet as the Pi reader screen
+# PalmPay on a Wi-Fi tablet
 
-**Closed Wi-Fi pilot, simulated MOP only.** No computer, customer phone or
-tablet camera is needed during the demonstration. The Pi serves the web app,
-runs both services, and owns the camera, model, templates and SQLite ledger.
-The tablet needs a current browser in landscape and a trusted connection to
-the Pi. This is a source prototype, not a completed hardware installation.
+The Pi serves both screens, owns the camera, runs FPN + C E10, and keeps the
+SQLite ledger and native template store. The tablet needs only a browser on
+the same trusted Wi-Fi. After one-time Pi setup, no laptop, customer phone,
+tablet camera or APK is needed. All balances and orders are simulated MOP.
 
-## At the counter
+| Screen | Who uses it | What it can do |
+| --- | --- | --- |
+| Pi's trusted HTTPS origin, /pad | Operator | Register a hand, test a match with no charge, open a single visitor's wallet, view sale summaries |
+| Same origin, /kiosk | Customer after staff unlock | Pick drinks, confirm a total, read the hand at the Pi and see a demo receipt |
+| http://127.0.0.1:8080/customer, on the Pi only | Optional visitor-facing screen | Current camera prompts; no controls, image, name, score, balance, or payment approval |
 
-1. Open **/pad** and unlock using the operator key. The overview shows
-   wallet, linked-palm and installed-template counts. A dash means that the
-   station could not confirm its inventory. It is not a zero.
-2. Choose **Capture**. Create a demo wallet or authenticate an existing one.
-   Have the visitor enter the credentials and agree to the displayed storage
-   and preview terms. Check the hand. An arbitrary template already on the Pi
-   cannot be claimed just by knowing a name. A wallet with a linked palm is
-   not automatically overwritten.
-3. Select **Start capture**. The Pi camera opens. Allow five seconds to
-   position the hand, then at least 60 active seconds to find the clearest
-   ten photos. A full eligibility bar does not end that window. Pause or
-   resume if needed. Review the selection, remove a poor shot to refill,
-   then explicitly save the hand. Only **Palm registered** means the Pi
-   template was found and linked.
-4. Select **Verify now** and **Start verification**. This is a new scan.
-   It reports only the linked, consented match result, never an identity,
-   score, or charge. Select **View records** to check the counts and latest
-   twelve orders. These are summaries, not database downloads.
-5. To hand this same tablet to a customer, choose **Lock reader** first.
-   From the locked screen open **Customer menu** and pair **/kiosk** with
-   its separate tablet key. Never hand over an unlocked operator screen.
-   Order a coffee, check the total and press **Pay with palm**. The Pi must
-   verify the hand again. Only the receipt confirms the simulated charge.
-   After finishing, choose **New order**, lock the tablet and choose
-   **Staff reader** to return. Each role must sign in separately.
-6. A second, separate browser profile can run the customer menu concurrently.
-   Only one operation can use the Pi camera at a time. An optional local
-   Pi display at http://127.0.0.1:8080/customer shows reader prompts only.
-   A reader match there is **not** payment approval.
+## Use the counter
 
-### Interruptions
+1. On **/pad**, unlock with the staff key and choose **Register palm**.
+   Open the visitor's existing demo wallet with their credentials, or
+   create one. A new wallet receives **MOP 500.00 in simulated funds**;
+   creating one does not sign this browser in as that user or consent to
+   palm capture. **Wallet** separately opens an authenticated visitor's
+   balance, reader status and up to ten recent ledger entries. No manual
+   balance edits, bulk customer search, or exports are exposed here.
+2. Choose the hand and ask the visitor to confirm live previews and local
+   storage. Start the Pi camera. The reader waits about five seconds to
+   let the visitor position their hand and collects for at least 60
+   active seconds. The eligibility count can reach ten before that window
+   ends. Pause/resume if needed. When the reader offers it, tap **Select
+   ten photos**. Review the selected frames, remove an unsuitable one
+   and resume to refill, or explicitly save the selected hand. **Palm registered** means
+   the camera service and ledger both confirmed the same pending capture.
+   A previously linked hand is not replaced.
+3. Choose **Verify now** and start a fresh scan. It checks a consented,
+   linked palm without a charge. This does not confirm a purchase. For
+   payment, staff first locks the reader, opens **Customer menu** and
+   unlocks **/kiosk** with the separate tablet key. The customer taps
+   drinks to add them, checks the total, and presses **Pay with palm**.
+   Hold the registered hand at the Pi. The simulated receipt, not the
+   local Pi match message, confirms settlement.
+4. When reusing that tablet for staff, finish the receipt, select **New
+   order**, lock the kiosk and choose **Staff reader**. Sign in again.
+   A separately locked browser profile can run each role without logging
+   the other off. They can never take the same camera simultaneously.
 
-- On a network error, stop and use **Reconnect**. Do not create a second
-  wallet or start another payment. A timeout can mean the Pi already saved
-  the template. The server reconciles the matching pending record first.
-  A new wallet can already exist even if capture failed; use **Existing
-  wallet** next time. Cancelling capture does not delete the wallet.
-- Leaving the tab asks the Pi to pause capture or cancel a standalone scan.
-  A disconnected browser cannot guarantee immediate shutdown. Check the
-  station on return. A reload never initiates a new verification.
-- During checkout, refresh the same tab to recover the order. The app
-  reuses a request key, never resubmits the scan on a reload, and offers
-  the existing basket for review after a cancellation or failure. A fresh
-  order requires explicit confirmation. A receipt resets after 25 seconds.
-- Operator sign-in lasts up to one hour, customer menu pairing up to twelve
-  hours. Expired or changed sign-ins cannot fetch old previews. A previously
-  saved-but-unlinked template requires local review. Do not guess its owner
-  or delete it on a timeout.
+### Recover an interrupted step
 
-## One-time setup on the Pi
+- **Capture:** tap **Reconnect** to regain the same session. A lost save
+  response is not proof that saving failed. The server checks the assigned
+  Pi template and pending record before retrying. An ambiguous saved-but-
+  unlinked template stays local for review; the app never guesses an
+  owner or deletes it on a timeout.
+- **Wallet:** if a save failed after opening a new wallet, use **Existing
+  wallet** on the next attempt. Cancelling photos does not remove the
+  wallet or its simulated opening credit. Wallet details automatically
+  close after five minutes, explicit close or staff lock. Do not hand a
+  visitor an unlocked staff browser.
+- **Camera:** leaving the browser asks it to pause capture or cancel a
+  standalone scan. A network timeout cannot guarantee immediate shutdown.
+  Check the reader before handing it to another person. Review and
+  paused states do not present a live preview.
+- **Checkout:** refresh in the same browser tab to read from the same
+  order. Refresh does not start a scan or authorize a second debit.
+  After cancellation or failure, use **Review same basket**, then
+  explicitly confirm a fresh order. The receipt's display clears after
+  25 seconds. The ledger continues to hold the actual transaction.
 
-Start the [FPN + C E10 station](../../../code/rasp/fpn-c-e10-station.md)
-with the locally approved weights, runtime and camera. Keep port 8080
-bound to 127.0.0.1. Run this version of the station: registration rejects
-a station that lacks scoped preview support. Do not expose station HTTP
-or its original photo archive over Wi-Fi.
+## One-time Pi setup
 
-Prepare the web environment in demo/palmpay using Python 3.12+, Node 22+
-and pnpm 12. The UI can also be built in a separate trusted build environment.
-Point PALMPAY_DATABASE_URL to the intended private SQLite ledger; do not
-accidentally create a second ledger by changing working directory. Back up
-a pre-existing database per [recovery](pilot-recovery.md) before migrations.
-Use the assigned threshold without changing it for a demo.
+Keep the [FPN + C E10 station](../../../code/rasp/fpn-c-e10-station.md) on
+the Pi, bound to loopback (127.0.0.1:8080 by default). Follow those native
+dependency and manifest instructions with the locally approved weights,
+camera and private runtime. Do not copy a model or template blindly: the
+station validates the manifest and runtime identity. Do not host the old
+general station service or its photo archive on the LAN. The tablet
+launcher verifies that this station release is responding.
+
+From demo/palmpay, install Python 3.12+ dependencies into a private
+environment. Build the tablet frontend in any trusted machine with
+Node 22+ and pnpm 12 and deploy the resulting **dist-tablet/** unchanged
+next to **backend/**. Alternatively unpack the matching verified static
+archive at that location; the Pi does not need Node to serve it.
 
 ~~~sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
 pnpm install --frozen-lockfile
-pnpm build
-
-# Set these variables in a protected service environment first. No secrets
-# belong in a URL, build asset, screenshot, browser storage or Git.
-: "${PALMPAY_DATABASE_URL:?Set the Pi SQLite URL}"
-: "${PALMPAY_OPERATOR_KEY:?Use a unique random key of 24 to 256 characters}"
-: "${PALMPAY_KIOSK_KEY:?Use a DIFFERENT random key of 24 to 256 characters}"
-: "${PALMPAY_FPN_THRESHOLD:?Use the locally validated threshold}"
-: "${PALMPAY_PUBLIC_ORIGIN:?Set the exact trusted HTTPS origin including port 8443}"
-: "${PI_LAN_ADDRESS:?Set only the private Wi-Fi interface address}"
-: "${TLS_CERT:?Set the trusted server certificate chain file}"
-: "${TLS_KEY:?Set the private Pi TLS key file}"
-export PALMPAY_DATABASE_URL PALMPAY_OPERATOR_KEY PALMPAY_KIOSK_KEY
-export PALMPAY_PUBLIC_ORIGIN PALMPAY_FPN_THRESHOLD
-export PALMPAY_AUTH_PROVIDER=fpn PALMPAY_FPN_URL=http://127.0.0.1:8080
-export PALMPAY_SECURE_COOKIES=1 PALMPAY_FUNDS_MODE=simulated PALMPAY_DEMO=0
-.venv/bin/python -m alembic upgrade head
-.venv/bin/python -m uvicorn backend.tablet:app \
-  --host "$PI_LAN_ADDRESS" --port 8443 --workers 1 \
-  --no-proxy-headers --no-access-log \
-  --ssl-certfile "$TLS_CERT" --ssl-keyfile "$TLS_KEY"
+pnpm build:tablet
 ~~~
 
-Use a dedicated hostname trusted by the tablet whose certificate matches
-the address. Do not bypass TLS warnings. Restrict the firewall to the pilot
-devices, do not use a public relay or forward the port, and do not serve the
-full development/merchant app on this LAN origin. Use one worker for camera
-ownership, request throttling and scan cancellation. Configure the Pi's
-normal service supervision if it should start without a computer.
+Set the service environment securely (not in Git, an address, a screenshot,
+or a build file):
 
-The dedicated entry point serves only the two app pages, build assets,
-drink pictures and two authenticated API groups. It does not expose the
-wallet or merchant APIs, FastAPI docs, service worker, database file,
-general station routes or original-image archive. Existing deployment
-methods for the full payment demo are not required by this entry point.
+| Variable | Required setting |
+| --- | --- |
+| PALMPAY_DATABASE_URL | Absolute SQLite URL to the intended ledger; for Linux absolute paths the prefix is sqlite://// |
+| PALMPAY_OPERATOR_KEY, PALMPAY_KIOSK_KEY | Two different random keys, each 24 to 256 characters |
+| PALMPAY_FPN_THRESHOLD | The locally validated match threshold; no guessed default |
+| PALMPAY_PUBLIC_ORIGIN | Exact private HTTPS authority, including port if not 443, and no app path |
+| PI_LAN_ADDRESS | Specific private address of the Pi's trusted Wi-Fi interface; no wildcard binding |
+| TLS_CERT, TLS_KEY | Existing trusted server certificate chain and local private key paths |
+| PALMPAY_TABLET_PORT | Defaults to 8443; must match the HTTPS authority |
+| PALMPAY_FPN_URL | Defaults to http://127.0.0.1:8080. Must remain Pi loopback |
 
-## Privacy and verification boundary
+Use a hostname or private address with a matching certificate the tablet
+already trusts. Do not click through a certificate warning. The launcher
+forces FPN, simulated funds, secure cookies, no proxy headers and one
+worker. Configure the Pi firewall so only pilot devices can reach this
+port. Never publish the port, forward it or accept a public relay. Use the
+Pi's normal service supervisor for restart without a computer.
 
-- During an explicitly consented operator session, the tablet receives
-  reduced live JPEG previews (at most 640 by 400) and selected thumbnails
-  (at most 224 by 144). The app discards object URLs, does not cache these
-  responses and does not write them to localStorage or sessionStorage.
-  A browser can still be photographed or screenshotted. Use trusted staff
-  devices and disable password saving in a shared browser profile.
-- Standard counter enrollment **stores photos, crops and a native template
-  on the Pi**. Keep that local archive and ledger protected. No model file,
-  original photo archive, score list, template, or raw SQLite file is sent
-  to the tablet. The customer menu saves only its active basket and opaque
-  retry key in the current tab. No production fake-reader fallback exists.
-- The local test uses synthetic pixels, a substitute encoder, temporary
-  SQLite storage and a local test certificate. It checks browser flow, not
-  Pi throughput, biometric quality, matching accuracy or liveness.
+For a ledger that already exists, [back it up](pilot-recovery.md) first.
+Migrate only the intended ledger; the launcher deliberately will not
+create or migrate a database on startup. For a new test-only ledger,
+create it explicitly with the same migration command after setting
+PALMPAY_DATABASE_URL.
+
+~~~sh
+.venv/bin/python -m alembic upgrade head
+sh scripts/start-tablet.sh --check
+sh scripts/start-tablet.sh
+~~~
+
+Do not use the original Docker/mock/demo default for this flow. The Pi
+runs two processes: its local FPN score/camera service and this dedicated
+web backend. A physical pilot still needs a validated camera path and
+appropriate consent before real pictures are taken.
+
+### Shared Wi-Fi or a phone hotspot
+
+**Preferred tablet URL: `https://rasp5.local:8443/pad`** (coffee:
+`https://rasp5.local:8443/kiosk`). Use it only after verifying the Pi's
+actual hostname is `rasp5`, its local mDNS responder (e.g. Avahi) is
+running, and the tablet can resolve it on the intended hotspot. Set
+`PI_LAN_ADDRESS` to the Pi's actual Wi-Fi IPv4 to bind the listener,
+and `PALMPAY_PUBLIC_ORIGIN=https://rasp5.local:8443`. The server
+certificate needs a **DNS SAN for `rasp5.local`**, and the tablet
+must trust the issuing CA. Test both pages and reconnect after a hotspot
+restart before relying on this offline. No app or public DNS is needed.
+Do not skip browser certificate errors.
+
+**Numeric fallback:** if the hotspot allows peer traffic but drops mDNS,
+use the Pi's actual IP and the numeric setup below. The app is bound to
+one exact HTTPS origin: to switch, update the configured origin and
+restart the service; make sure the certificate covers the IP and sign in
+again. If the hotspot isolates devices, neither address works.
+
+
+The Pi and tablet only need to be on the same trusted LAN with
+client-to-client connectivity. For this demo, the **phone provides the
+Wi-Fi hotspot only**. Join it from the Pi, the tablet and, temporarily,
+the computer if you need SSH. The phone is not a registration terminal,
+client or part of payment. A Pi-hosted hotspot is an optional alternative,
+not this setup.
+
+1. Read the Pi's actual Wi-Fi IPv4 address from its network status (or
+   run `ip -4 -br address show` at its console). Use the address assigned
+   to the **Pi**, not the phone's gateway address. Do not assume a fixed IP.
+   A device with only one Wi-Fi adapter may leave its normal network,
+   including Internet or VPN access, when it joins the hotspot.
+2. Confirm the tablet and setup computer can reach the Pi on the hotspot.
+   If SSH is already enabled, use `ssh YOUR_PI_USER@PI_IP` from the
+   computer. Some hotspots isolate clients. If the devices cannot reach
+   one another, use a trusted LAN that permits peer traffic rather than
+   bypassing HTTPS or opening a public port. The live demo needs neither
+   Internet access nor a connected computer once set up.
+3. Set PI_LAN_ADDRESS to the Pi's actual IP and PALMPAY_PUBLIC_ORIGIN to
+   `https://PI_IP:8443`, with that same address and port. For example **only
+   if the Pi was assigned 192.168.50.23**:
+   - Staff: https://192.168.50.23:8443/pad
+   - Customer: https://192.168.50.23:8443/kiosk
+
+For a numeric URL, the TLS server certificate must contain the **Pi's
+exact IP address in an IP Subject Alternative Name (IP SAN)**. A DNS SAN
+or common name alone will not match. See
+[RFC 9525](https://www.rfc-editor.org/rfc/rfc9525.html). Have the tablet
+owner install the issuing private CA's **public certificate** using Android's
+CA certificate settings. Never transfer the Pi's TLS key or the CA
+private key to the tablet. Verify that the browser trusts the page before
+entering credentials; do not click through a warning. If DHCP changes the
+Pi address, update the bind address, URL/origin and certificate together,
+or use a private LAN with a reservation and a stable certificate.
+
+## What reaches the tablet
+
+Only staff who authenticate and confirm the selected wallet's capture
+consent receive a live preview (up to 640 × 400) or selected thumbnail
+(up to 224 × 144). The previews use scoped short-lived requests, no-store
+responses and disposable object URLs. The Pi does keep the chosen photos,
+crops and a native template locally. Use local retention/deletion rules.
+A web app cannot prevent someone from taking a screenshot.
+
+No archive, model, SQLite file, raw templates, vectors or scores are
+served over Wi-Fi. The operator must verify the individual visitor's
+credentials before seeing their balance; the kiosk cannot fetch any
+wallet data. The dedicated build has no customer phone app, wallet PWA,
+original merchant screen or service worker.
+
+## Local proof and hardware boundary
 
 ~~~sh
 .venv/bin/python -m pip install -r requirements-integration.txt
 pnpm test
+pnpm build:tablet
 .venv/bin/python -m pytest tests/backend tests/integration -q
 pnpm exec playwright install chromium
 .venv/bin/python tests/integration/verify_pad_browser.py
 ~~~
 
-Use PALMPAY_TEST_CHROMIUM to select a test executable if needed. Set
-PALMPAY_SYNTHETIC_EVIDENCE to a private scratch directory for optional
-screenshots of the synthetic fixture only. Never run the fixture with
-participant data. Before a supervised pilot, separately verify real Pi
-camera orientation, physical proximity, low light and false rejection,
-local retention and deletion, screen lock, disconnect recovery and the
-tablet's TLS trust. This is not an identity or real-money payment service.
+PALMPAY_TEST_CHROMIUM can point at a test Chromium executable. Set
+PALMPAY_SYNTHETIC_EVIDENCE to a private scratch directory if synthetic
+screenshots are useful. The browser fixture uses the same launcher,
+TLS, disposable ledger, original Pi HTTP handler and a generated camera
+and substitute encoder. It verifies the actual tablet UI and settlement
+without opening a physical reader or private checkpoints. Validate the
+physical Pi and tablet's Wi-Fi/TLS and capture quality separately before
+using real visitors. This demonstration is not a live payments system.

@@ -15,6 +15,7 @@
     "apps",
     "packages",
     "vite.config.ts",
+    "vite.tablet.config.ts",
     "playwright.config.ts"
   ]
 }

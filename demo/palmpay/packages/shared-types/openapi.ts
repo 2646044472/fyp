@@ -639,6 +639,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pad/wallet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wallet View */
+        get: operations["wallet_view_api_pad_wallet_get"];
+        put?: never;
+        /** Open Wallet */
+        post: operations["open_wallet_api_pad_wallet_post"];
+        /** Close Wallet */
+        delete: operations["close_wallet_api_pad_wallet_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pad/capture": {
         parameters: {
             query?: never;
@@ -824,6 +843,15 @@ export interface components {
              */
             state: "pending" | "enrolled" | "expired" | "cancelled";
         };
+        /** Entry */
+        Entry: {
+            /** Label */
+            label: string;
+            /** Amount */
+            amount: number;
+            /** Created At */
+            created_at: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -864,6 +892,28 @@ export interface components {
             /** Quantity */
             quantity: number;
         };
+        /** OpenWallet */
+        OpenWallet: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "open" | "create";
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Accept Simulated
+             * @default false
+             */
+            accept_simulated: boolean;
+        };
         /** Operator */
         Operator: {
             /** Key */
@@ -887,6 +937,12 @@ export interface components {
             /** Items */
             items: components["schemas"]["Line"][];
             payment: components["schemas"]["PaymentView"] | null;
+        };
+        /** PadWalletView */
+        PadWalletView: {
+            wallet: components["schemas"]["WalletSnapshot"] | null;
+            /** Starting Credit */
+            starting_credit: number;
         };
         /** PairingInput */
         PairingInput: {
@@ -1029,17 +1085,6 @@ export interface components {
         };
         /** Start */
         Start: {
-            /** Email */
-            email: string;
-            /** Password */
-            password: string;
-            /** Create */
-            create: boolean;
-            /**
-             * Name
-             * @default
-             */
-            name: string;
             /**
              * Hand
              * @enum {string}
@@ -1107,6 +1152,22 @@ export interface components {
             /** Created At */
             created_at: string;
             payment?: components["schemas"]["PaymentView"] | null;
+        };
+        /** WalletSnapshot */
+        WalletSnapshot: {
+            /** Label */
+            label: string;
+            /** Balance */
+            balance: number;
+            /**
+             * Palm
+             * @enum {string}
+             */
+            palm: "unregistered" | "capture_pending" | "installed" | "missing_template" | "reader_offline" | "consent_revoked";
+            /** Hand */
+            hand: ("left" | "right") | null;
+            /** Activity */
+            activity: components["schemas"]["Entry"][];
         };
         /** WalletView */
         WalletView: {
@@ -2347,6 +2408,79 @@ export interface operations {
         };
     };
     lock_api_pad_session_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    wallet_view_api_pad_wallet_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PadWalletView"];
+                };
+            };
+        };
+    };
+    open_wallet_api_pad_wallet_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenWallet"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PadWalletView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_wallet_api_pad_wallet_delete: {
         parameters: {
             query?: never;
             header?: never;

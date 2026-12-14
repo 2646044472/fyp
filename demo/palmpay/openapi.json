@@ -1462,6 +1462,83 @@
         }
       }
     },
+    "/api/pad/wallet": {
+      "get": {
+        "tags": [
+          "Pi controls"
+        ],
+        "summary": "Wallet View",
+        "operationId": "wallet_view_api_pad_wallet_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PadWalletView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Pi controls"
+        ],
+        "summary": "Open Wallet",
+        "operationId": "open_wallet_api_pad_wallet_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenWallet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PadWalletView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Pi controls"
+        ],
+        "summary": "Close Wallet",
+        "operationId": "close_wallet_api_pad_wallet_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pad/capture": {
       "get": {
         "tags": [
@@ -1881,6 +1958,29 @@
         ],
         "title": "EnrollmentStatus"
       },
+      "Entry": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "amount": {
+            "type": "integer",
+            "title": "Amount"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "amount",
+          "created_at"
+        ],
+        "title": "Entry"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1995,6 +2095,50 @@
         ],
         "title": "Line"
       },
+      "OpenWallet": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 3,
+            "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "Password"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "open",
+              "create"
+            ],
+            "title": "Action"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Name",
+            "default": ""
+          },
+          "accept_simulated": {
+            "type": "boolean",
+            "title": "Accept Simulated",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "email",
+          "password",
+          "action"
+        ],
+        "title": "OpenWallet"
+      },
       "Operator": {
         "properties": {
           "key": {
@@ -2073,6 +2217,30 @@
           "payment"
         ],
         "title": "OrderView"
+      },
+      "PadWalletView": {
+        "properties": {
+          "wallet": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WalletSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "starting_credit": {
+            "type": "integer",
+            "title": "Starting Credit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wallet",
+          "starting_credit"
+        ],
+        "title": "PadWalletView"
       },
       "PairingInput": {
         "properties": {
@@ -2428,29 +2596,6 @@
       },
       "Start": {
         "properties": {
-          "email": {
-            "type": "string",
-            "maxLength": 254,
-            "minLength": 3,
-            "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
-            "title": "Email"
-          },
-          "password": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 8,
-            "title": "Password"
-          },
-          "create": {
-            "type": "boolean",
-            "title": "Create"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 80,
-            "title": "Name",
-            "default": ""
-          },
           "hand": {
             "type": "string",
             "enum": [
@@ -2467,9 +2612,6 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "email",
-          "password",
-          "create",
           "hand",
           "capture_consent"
         ],
@@ -2615,6 +2757,61 @@
           "created_at"
         ],
         "title": "WalletActivityEntry"
+      },
+      "WalletSnapshot": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "balance": {
+            "type": "integer",
+            "title": "Balance"
+          },
+          "palm": {
+            "type": "string",
+            "enum": [
+              "unregistered",
+              "capture_pending",
+              "installed",
+              "missing_template",
+              "reader_offline",
+              "consent_revoked"
+            ],
+            "title": "Palm"
+          },
+          "hand": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "left",
+                  "right"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hand"
+          },
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            },
+            "type": "array",
+            "title": "Activity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "balance",
+          "palm",
+          "hand",
+          "activity"
+        ],
+        "title": "WalletSnapshot"
       },
       "WalletView": {
         "properties": {

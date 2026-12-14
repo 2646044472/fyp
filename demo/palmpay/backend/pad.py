@@ -14,18 +14,19 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 import httpx
-from pydantic import ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import func, select
 
 from . import main as service
 from . import pc_enrollment as counter
 from .authorization.provider import Challenge
 from .kiosk import COOKIE as KIOSK_COOKIE, SHOP, require_kiosk_origin
-from .models import LoginSession, Order, OrderItem, PalmEnrollment, User, Wallet
+from .models import LedgerEntry, LoginSession, Order, OrderItem, PalmEnrollment, User, Wallet
 
 router = APIRouter(prefix="/api/pad", tags=["Pi controls"], dependencies=[Depends(require_kiosk_origin)])
 COOKIE = "palm_pad"
 SESSION_SECONDS = 3600
+WALLET_SECONDS = 300
 # The reader has one camera. Serialize commands on a single local ASGI worker.
 capture_lock = threading.RLock()
 verify_lock = threading.Lock()
@@ -167,10 +168,133 @@ def review(cap, token, snapshot=None):
                                and data.get("eligible_count", 0) >= data.get("required", 10))}
 
 
-class Start(service.Credentials):
+class OpenWallet(service.Credentials):
     model_config = ConfigDict(extra="forbid")
-    create: StrictBool
+    action: Literal["open", "create"]
     name: str = Field(default="", max_length=80)
+    accept_simulated: StrictBool = False
+
+
+class Entry(BaseModel):
+    label: str
+    amount: int
+    created_at: str
+
+
+class WalletSnapshot(BaseModel):
+    label: str
+    balance: int
+    palm: Literal["unregistered", "capture_pending", "installed", "missing_template",
+                  "reader_offline", "consent_revoked"]
+    hand: Literal["left", "right"] | None
+    activity: list[Entry]
+
+
+class PadWalletView(BaseModel):
+    wallet: WalletSnapshot | None
+    starting_credit: int
+
+
+def wallet_key(scope):
+    return service.digest("wallet-view:" + scope)
+
+
+def selected_wallet(scope):
+    with service.Session() as db:
+        row = db.get(LoginSession, wallet_key(scope))
+        if row and row.role == "pad-wallet" and row.expires_at > time.time():
+            return row.subject
+
+
+def no_active_capture(scope):
+    current = get_capture(scope)
+    if current:
+        service.require(capture_view(current)["state"] in {"enrolled", "cancelled", "expired"},
+                        409, "Finish the active capture first.")
+
+
+def summary(scope):
+    response = {"wallet": None, "starting_credit": service.STARTING_DEMO_FUNDS}
+    uid = selected_wallet(scope)
+    if not uid:
+        return response
+    with service.Session() as db:
+        user = db.get(User, uid)
+        wallet = db.scalar(select(Wallet).where(Wallet.user_id == uid))
+        if not user or not wallet:
+            return response
+        palm = db.get(PalmEnrollment, uid)
+        identity, state, hand = None, "unregistered", None
+        if service.active_enrollment(palm, True):
+            identity, hand = palm.identity, palm.hand
+            if not user.consent:
+                state, identity = "consent_revoked", None
+        elif palm and palm.pending_identity and palm.expires_at and palm.expires_at > time.time():
+            state, hand = "capture_pending", palm.hand
+        activity = []
+        for entry in db.scalars(select(LedgerEntry).where(LedgerEntry.wallet_id == wallet.id)
+                                .order_by(LedgerEntry.id.desc()).limit(10)):
+            label = ("Purchase" if entry.amount < 0 else "Opening credit" if entry.reference == "WELCOME"
+                     else "Demo top-up" if entry.reference.startswith("TOPUP-") else "Balance entry")
+            activity.append({"label": label, "amount": entry.amount, "created_at": entry.created_at})
+        snapshot = {"label": user.email[:1] + "•••", "balance": wallet.balance,
+                    "palm": state, "hand": hand, "activity": activity}
+    if identity:
+        try:
+            exists = service.station_provider().enrolled(identity)
+            snapshot["palm"] = "installed" if exists else "missing_template"
+        except service.StationUnavailable:
+            snapshot["palm"] = "reader_offline"
+    # A slow Pi response must not revive an expired or closed wallet view.
+    if still_signed_in(scope) and selected_wallet(scope) == uid:
+        response["wallet"] = snapshot
+    return response
+
+
+@router.get("/wallet", response_model=PadWalletView)
+def wallet_view(scope: str = Depends(operator)):
+    return summary(scope)
+
+
+@router.post("/wallet", response_model=PadWalletView)
+def open_wallet(data: OpenWallet, scope: str = Depends(operator)):
+    with capture_lock:
+        service.require(still_signed_in(scope), 401, "Session ended.")
+        no_active_capture(scope)
+        if data.action == "create":
+            service.require(data.accept_simulated and data.name.strip(), 422,
+                            "Enter a name and accept simulated funds.")
+            uid = service.register_account(service.Registration(name=data.name, email=data.email,
+                                                                password=data.password, consent=True),
+                                           consent=False)
+        else:
+            uid = counter.credential_uid(data)
+        with service.write() as db:
+            login = db.get(LoginSession, scope)
+            service.require(login and login.expires_at > time.time(), 401, "Session ended.")
+            db.merge(LoginSession(token_hash=wallet_key(scope), role="pad-wallet", subject=uid,
+                                  expires_at=min(login.expires_at, int(time.time()) + WALLET_SECONDS)))
+            prior = db.get(LoginSession, capture_key(scope))
+            if (prior and prior.role == "pad-capture"
+                    and json.loads(prior.subject)["uid"] != uid):
+                db.delete(prior)
+    return summary(scope)
+
+
+@router.delete("/wallet")
+def close_wallet(scope: str = Depends(operator)):
+    with capture_lock:
+        no_active_capture(scope)
+        with service.write() as db:
+            for key, role in ((wallet_key(scope), "pad-wallet"), (capture_key(scope), "pad-capture")):
+                row = db.get(LoginSession, key)
+                if row and row.role == role:
+                    db.delete(row)
+    return {"ok": True}
+
+
+class Start(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     hand: Literal["left", "right"]
     capture_consent: StrictBool
 
@@ -180,24 +304,26 @@ def begin(data: Start, scope: str = Depends(operator)):
     service.require(data.capture_consent, 422, "Confirm consent to capture and save on this Pi.")
     with capture_lock:
         service.require(still_signed_in(scope), 401, "Session ended.")
-        previous = get_capture(scope)
-        if previous:
-            service.require(capture_view(previous)["state"] in {"enrolled", "cancelled", "expired"},
-                            409, "Finish the active capture first.")
+        no_active_capture(scope)
+        uid = selected_wallet(scope)
+        service.require(uid, 409, "Open the visitor's wallet before using the camera.")
         try:
             station = service.station_provider()
             service.require(station.health().get("pad_preview") is True, 503, "Update the local Pi reader first.")
         except service.StationUnavailable:
             raise HTTPException(503, "Reader unavailable. Check the Pi before starting.")
-        if data.create:
-            service.require(bool(data.name.strip()), 422, "Enter a name for the new wallet.")
-            counter.create_customer(service.Registration(name=data.name, email=data.email,
-                                                         password=data.password, consent=True))
-        user = counter.prepare(counter.EnrollmentStart(email=data.email, password=data.password, hand=data.hand,
-                                                       capture_consent=data.capture_consent))
+        with service.Session() as db:
+            palm = db.get(PalmEnrollment, uid)
+            if palm and palm.pending_identity:
+                for candidate in db.scalars(select(LoginSession).where(
+                        LoginSession.role == "pad-capture", LoginSession.expires_at > time.time(),
+                        LoginSession.token_hash != capture_key(scope))):
+                    service.require(json.loads(candidate.subject)["identity"] != palm.pending_identity,
+                                    409, "This capture is already open on another operator tablet.")
+        counter.prepare_authorized(uid, data.hand)
         with service.write() as db:
-            palm = counter.pending(db, user["id"])
-            cap = Capture(user["id"], palm.pending_identity, data.hand, secrets.token_hex(16))
+            palm = counter.pending(db, uid)
+            cap = Capture(uid, palm.pending_identity, data.hand, secrets.token_hex(16))
             # Only one operator session may drive this pending enrollment.
             for candidate in db.scalars(select(LoginSession).where(
                     LoginSession.role == "pad-capture", LoginSession.expires_at > time.time())):
@@ -364,7 +490,8 @@ def lock(response: Response, request: Request):
                     # offline. An unresolved save is reconciled on next sign-in.
                     pass
             with service.write() as db:
-                for key, role in ((scope, "pad"), (capture_key(scope), "pad-capture")):
+                for key, role in ((scope, "pad"), (capture_key(scope), "pad-capture"),
+                                  (wallet_key(scope), "pad-wallet")):
                     row = db.get(LoginSession, key)
                     if row and row.role == role:
                         db.delete(row)

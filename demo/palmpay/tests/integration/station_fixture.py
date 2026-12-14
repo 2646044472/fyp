@@ -167,8 +167,15 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5, tls=False, tablet_only=Fals
             environment['PALMPAY_SECURE_COOKIES'] = '1'
         subprocess.run([sys.executable,'-m','alembic','upgrade','head'],cwd=root,env=environment,check=True,capture_output=True)
         log = (tmp_path/'backend.log').open('w')
-        backend = subprocess.Popen([sys.executable,'-m','uvicorn','backend.tablet:app' if tablet_only else 'backend.main:app','--host','127.0.0.1','--port',str(app_port),*tls_args],
-            cwd=root,env=environment,stdout=log,stderr=log)
+        if tablet_only:
+            assert tls
+            environment.update(PI_LAN_ADDRESS="127.0.0.1", TLS_CERT=str(cert), TLS_KEY=str(key),
+                               PALMPAY_TABLET_PORT=str(app_port), PALMPAY_TABLET_PYTHON=sys.executable)
+            args = ["sh", "scripts/start-tablet.sh"]
+        else:
+            args = [sys.executable,'-m','uvicorn','backend.main:app','--host','127.0.0.1',
+                    '--port',str(app_port),*tls_args]
+        backend = subprocess.Popen(args, cwd=root, env=environment, stdout=log, stderr=log)
         operator = httpx.Client(trust_env=False, base_url=origin,verify=verify,timeout=50)
         wallet = httpx.Client(trust_env=False, base_url=origin,verify=verify,timeout=10)
         direct = httpx.Client(trust_env=False, base_url=f'http://127.0.0.1:{station_port}',timeout=10)

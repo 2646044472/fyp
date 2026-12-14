@@ -2,6 +2,11 @@
 
 The FYP payment demo lives in `demo/palmpay/`. Run all commands below from this directory, not from the FYP root. The Pi recognition station remains in [`../../code/rasp/`](../../code/rasp/README.md).
 
+For the **Pi-hosted Wi-Fi tablet** with no customer phone, follow the
+[tablet counter setup](docs/pi-tablet.md). It uses a separate tablet build
+and a narrow HTTPS entry point. The original desktop and wallet demo
+instructions below do not deploy that tablet-only configuration.
+
 Start with [palm capture pipeline integration](docs/fpn-station.md) and the [pilot operator guide](docs/pilot-operator-guide.md). Use the [database recovery guide](docs/pilot-recovery.md) for ledger checks, verified backups, and restore drills. The [local capture-pipeline verification](docs/pilot-verification.md) records the actual browser and HTTP results. The [delivery record](docs/pilot-delivery.md) states the selected scope and verification gates.
 
 The [repository integration notes](docs/repository-integration.md) and [offline pipeline presentation](docs/palmpay-pipeline.html) describe the original demo integration. The presentation preserves the earlier interface screenshots.

@@ -1,9 +1,9 @@
 """Dedicated LAN entry point. Keep the full merchant app off the tablet network."""
-import re
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import main as service
@@ -36,17 +36,13 @@ async def closed_network(request: Request, call_next):
     return response
 
 
-if service.dist.is_dir():
-    app.mount("/assets", StaticFiles(directory=service.dist / "assets"), name="assets")
-    if (service.dist / "drinks").is_dir():
-        app.mount("/drinks", StaticFiles(directory=service.dist / "drinks"), name="drinks")
+dist = Path(__file__).resolve().parents[1] / "dist-tablet"
+if (dist / "tablet.html").is_file():
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+    if (dist / "drinks").is_dir():
+        app.mount("/drinks", StaticFiles(directory=dist / "drinks"), name="drinks")
 
     @app.get("/pad")
     @app.get("/kiosk")
     def tablet():
-        # The shared build also serves a wallet PWA on other hosts. Do not
-        # install its manifest, worker or offline fallback on the Pi origin.
-        html = (service.dist / "index.html").read_text(encoding="utf-8")
-        html = re.sub(r'<link\b[^>]*\brel="manifest"[^>]*>', "", html)
-        html = re.sub(r'<script\b[^>]*\bsrc="/registerSW.js"[^>]*></script>', "", html)
-        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+        return FileResponse(dist / "tablet.html", headers={"Cache-Control": "no-store"})

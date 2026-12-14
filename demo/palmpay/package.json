@@ -4,6 +4,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
+    "build:tablet": "tsc --noEmit && vite build --config vite.tablet.config.ts",
     "test": "vitest run apps",
     "e2e": "playwright test"
   },

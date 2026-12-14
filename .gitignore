@@ -106,3 +106,6 @@ code/rasp/noir-focus-test*.jpg
 /demo/palmpay/*.db*
 /demo/palmpay/.env*
 !/demo/palmpay/.env.example
+
+# Dedicated tablet web build
+demo/palmpay/dist-tablet/

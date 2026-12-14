@@ -13,8 +13,12 @@ from station_fixture import real_stack
 
 def main():
     root = Path(__file__).resolve().parents[2]
-    if not (root / "dist" / "index.html").is_file():
-        raise SystemExit("Build the web apps first.")
+    bundle = root / "dist-tablet"
+    if not (bundle / "tablet.html").is_file():
+        raise SystemExit("Run pnpm build:tablet first.")
+    assert not any((bundle / name).exists() for name in ("index.html", "sw.js", "manifest.webmanifest"))
+    assert not list((bundle / "assets").glob("Wallet-*.js"))
+    assert not list((bundle / "assets").glob("Merchant-*.js"))
     os.environ["PALMPAY_KIOSK_KEY"] = uuid4().hex
     with tempfile.TemporaryDirectory(prefix="palmpay-browser-") as directory:
         temp = Path(directory)

@@ -120,3 +120,34 @@
   .pd-gallery {grid-template-columns:repeat(2,minmax(0,1fr))}
   .pd-actions,.pd-between,.pd-fields {flex-wrap:wrap}
 }
+
+.pd-tiles {grid-template-columns:repeat(3,minmax(0,1fr))}
+.pd-tile {min-height:152px;justify-content:stretch;padding:23px 25px}
+.pd-tile h2 {font-size:clamp(19px,2vw,30px);margin-top:7px}
+.pd-tile p {margin-top:3px;line-height:1.45}
+.pd-compact {
+  align-self:start;width:min(100%,600px);background:white;border:1px solid var(--pd-line);
+  border-radius:16px;padding:clamp(22px,2.8vw,44px);display:grid;gap:14px
+}
+.pd-compact h2 {font-size:clamp(24px,2.5vw,36px)}
+.pd-compact p {color:var(--pd-muted);line-height:1.45}
+.pd-step {font-size:12px;letter-spacing:.07em;font-weight:650;color:var(--pd-muted)}
+.pd-terms {padding:10px 0;font-size:14px}
+.pd-terms strong,.pd-account-status strong {color:var(--pd-ink)}
+.pd-account-status {display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 16px;
+  border-radius:12px;background:#eff3ed}
+.pd-account-status :is(span,strong,small) {display:block}
+.pd-account-status :is(span,small) {font-size:14px;color:var(--pd-muted)}
+.pd-account-status strong {margin-top:4px}
+.pd-accounts {display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr);gap:20px;align-items:start}
+.pd-accounts :is(.pd-summary,.pd-orders) {padding:clamp(19px,2vw,28px)}
+.pd-balance {display:block;padding:22px 0}
+.pd-balance span {display:block;color:var(--pd-muted);font-size:14px}
+.pd-balance strong {font-weight:650;font-size:clamp(28px,3.4vw,44px);font-variant-numeric:tabular-nums}
+.pd-muted,.pd-entry small {color:var(--pd-muted);font-size:14px;font-weight:450}
+.pd-entry {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 0;border-top:1px solid var(--pd-line)}
+.pd-entry small {display:block;margin-top:3px}
+.pd-entry strong {white-space:nowrap;font-variant-numeric:tabular-nums;font-size:16px}
+.pd-entry strong[data-credit=true] {color:var(--pd-green)}
+@media (max-width:980px) {.pd-accounts {grid-template-columns:1fr}.pd-tile {padding:18px}}
+@media (max-width:640px) {.pd-tiles {grid-template-columns:1fr}}

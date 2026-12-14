@@ -171,3 +171,11 @@
   .ks-focus { padding-inline: 2px; }
 }
 .ks-operator {display:inline-flex;align-items:center;justify-content:center;min-height:48px;gap:9px;color:#0a604a;font-weight:600}
+
+.ks-banner {padding:0;border-radius:0;background:none;color:#525d54;font-weight:500}
+.ks-shop {letter-spacing:0;font-size:15px}
+.ks-tabs button {border-radius:10px}
+.ks-tile {border-radius:12px}
+.ks-cart {border-radius:14px}
+.ks-bill {border-radius:12px}
+.ks-medallion {transform:scale(.85);margin-block:0}

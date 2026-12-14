@@ -200,8 +200,8 @@ export default function Kiosk() {
 
   const alert = error && <p className="error" role="alert">{error}</p>
   const header = <header className="ks-header">
-    <Brand/><span className="ks-shop">CKLC COFFEE</span>
-    <div className="ks-banner">Simulated funds · No real charge</div>
+    <Brand/><span className="ks-shop">CKLC Coffee</span>
+    <div className="ks-banner">Demo checkout · No real charge</div>
     {screen === 'open' && !draft && <button className="icon-button" aria-label="Lock tablet" onClick={lock}><Lock size={19}/></button>}
   </header>
 
@@ -249,12 +249,12 @@ export default function Kiosk() {
         </Button>
         <div className="row">
           <Button variant="ghost" onClick={() => update('cancel')} disabled={!!task && !scanning}>Cancel order</Button>
-          <small>{seconds ? seconds + 's left' : 'Checking expiry…'}</small>
+          <small>{seconds ? 'Reader window: ' + seconds + 's' : 'Checking order…'}</small>
         </div>
       </> : <>
         {payment.status === 'paid' ? <>
           <Receipt payment={payment}/>
-          <p>Show this receipt at the counter.</p>
+          <p>Show the receipt when you pick up your drink.</p>
         </> : <>
           <h1>{payment.status === 'cancelled' ? 'Order cancelled' : payment.status === 'expired' ? 'Order expired' : 'Payment unsuccessful'}</h1>
           <p>{payment.status === 'failed' ? payment.reason : 'No funds were deducted.'}</p>
@@ -273,7 +273,7 @@ export default function Kiosk() {
     {header}
     <div className="ks-main">
       <section className="ks-menu">
-        <div className="ks-intro"><h1>What’s brewing?</h1>
+        <div className="ks-intro"><h1>Drinks</h1>
           <div className="ks-tabs" aria-label="Filter drinks">
             {(['All', 'Coffee', 'Non-coffee'] as Filter[]).map(filter =>
               <button key={filter} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}
@@ -296,7 +296,7 @@ export default function Kiosk() {
         {count === 0 ? <div className="ks-empty"><ShoppingBag size={36} strokeWidth={1.4}/><p>Tap a drink to add it.</p></div> :
           <ul>{items.map(p => <CartLine key={p.id} product={p} count={cart[p.id]} add={add}/>)}</ul>}
         {alert}
-        <div className="row ks-total"><span>Total</span><b>MOP {money(total)}</b></div>
+        <div className="row ks-total" aria-live="polite"><span>Total</span><b>MOP {money(total)}</b></div>
         <Button disabled={!count} className="ks-action full" onClick={() => checkout({
           key: requestKey(), items: items.map(p => ({ product_id: p.id, quantity: cart[p.id] }))
         })}>Review order{count > 0 && ' (' + count + ')'} <ArrowRight size={20}/></Button>

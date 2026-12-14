@@ -11,7 +11,7 @@ from .settings import normalize_origin
 
 CREDENTIAL_ROUTES = frozenset({
     '/api/auth/login', '/api/auth/register', '/api/merchant/session', '/api/kiosk/session',
-    '/api/pad/session', '/api/pad/capture',
+    '/api/pad/session', '/api/pad/wallet',
     '/api/merchant/enrollments', '/api/merchant/enrollments/customers',
 })
 

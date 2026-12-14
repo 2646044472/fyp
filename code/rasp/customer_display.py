@@ -31,27 +31,28 @@ class CustomerDisplay:
         if time.monotonic() >= self.until:
             self.reset()
 
-    def state(self, power, *, max_age):
+    def state(self, power, *, max_age, capture_state=None):
         current = time.monotonic()
         if power.owner is None:
+            if capture_state in {"ready", "partial"}:
+                return "review" if capture_state == "ready" else "paused"
             return self.outcome if self.outcome and current < self.until else "idle"
-        if power.owner[0] == "capture" and power.feed is not None:
-            return "capture"
-        if power.owner[0] != "verify" or power.feed is None:
-            return "idle"
-        if self.outcome in {"matched", "empty"} and current < self.until:
+        enrolling = power.owner[0] == "capture"
+        if power.feed is None or not enrolling and power.owner[0] != "verify":
+            return "capture" if enrolling else "idle"
+        if not enrolling and self.outcome in {"matched", "empty"} and current < self.until:
             return self.outcome
         with power.feed.lock:
             frame = power.feed.latest_processed
             if frame is None:
-                return "place"
+                return "capture" if enrolling else "place"
             if not 0 <= current - frame.captured.captured_monotonic <= max_age:
                 return "waiting"
             if frame.enrollment_quad is not None and frame.roi_status.get("enrollment_geometry_valid"):
-                return "hold"
+                return "capture_hold" if enrolling else "hold"
             reason = frame.roi_status.get("roi_reason")
             if reason in {"low_chart_confidence", "invalid_original_geometry"}:
-                return "center"
+                return "capture_center" if enrolling else "center"
             if reason in {"constant_native_gray", "fpn_crop_unusable"}:
                 return "light"
             return "waiting"
@@ -65,7 +66,11 @@ def serve(handler, app, *, max_age):
         return handler.respond({"message": "Local display only."}, 403)
     if handler.path == "/api/fpn/customer":
         with app.power.lock:
-            state = app.customer.state(app.power, max_age=max_age)
+            with app.demo.lock:
+                current = app.demo.enrollment_session
+                capture_state = (current.get("station_state") if current
+                                 and time.monotonic() - current["last_activity"] < 600 else None)
+            state = app.customer.state(app.power, max_age=max_age, capture_state=capture_state)
         payload = json.dumps({"state": state}).encode("ascii")
         mime = "application/json"
         policy = "default-src 'none'; frame-ancestors 'none'"

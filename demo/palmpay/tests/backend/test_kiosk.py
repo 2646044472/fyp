@@ -147,3 +147,18 @@ def test_kiosk_requires_private_https_and_separate_credentials(tablet, setup, mo
             assert shared.post(path, json=data).status_code == 403
     monkeypatch.setenv("PALMPAY_SECURE_COOKIES", "0")
     assert kiosk.get(ROUTE + "/menu").status_code == 403
+
+
+def test_numeric_hotspot_origin_on_dedicated_app(tablet, monkeypatch):
+    from backend.tablet import app
+
+    _, secret, _ = tablet
+    origin = "https://192.168.50.1:8443"
+    monkeypatch.setattr(main, "OPERATOR_KEY", uuid4().hex)
+    monkeypatch.setattr(main, "pilot_settings", main.PilotSettings(public_origin=origin))
+    with TestClient(app, base_url=origin, client=("192.168.50.23", 19735)) as hotspot:
+        assert hotspot.post(ROUTE + "/session", headers={"Origin": origin}, json={"key": secret}).status_code == 200
+        assert hotspot.get(ROUTE + "/menu").status_code == 200
+        assert hotspot.get("/api/pad/wallet").status_code == 403
+        assert hotspot.get("/wallet").status_code == 404
+        assert hotspot.get(ROUTE + "/menu", headers={"Host": "192.168.50.2:8443"}).status_code == 403
