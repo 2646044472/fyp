@@ -150,8 +150,8 @@ running, and the tablet can resolve it on the intended hotspot. Set
 `PI_LAN_ADDRESS` to the Pi's actual Wi-Fi IPv4 to bind the listener,
 and `PALMPAY_PUBLIC_ORIGIN=https://rasp5.local:8443`. The server
 certificate needs a **DNS SAN for `rasp5.local`**, and the tablet
-must trust the issuing CA. Test both pages and reconnect after a hotspot
-restart before relying on this offline. No app or public DNS is needed.
+must trust the issuing CA. Use the hotspot reconnect drill below before
+relying on this setup offline. No app or public DNS is needed.
 Do not skip browser certificate errors.
 
 **Numeric fallback:** if the hotspot allows peer traffic but drops mDNS,
@@ -195,6 +195,40 @@ private key to the tablet. Verify that the browser trusts the page before
 entering credentials; do not click through a warning. If DHCP changes the
 Pi address, update the bind address, URL/origin and certificate together,
 or use a private LAN with a reservation and a stable certificate.
+
+### Reconnect drill on the authorized phone hotspot
+
+1. Boot the Pi first and leave the FPN reader running on loopback. Turn
+   on the authorized phone hotspot and join it from the Pi and tablet.
+   On the Pi, run `ip -4 -br address show` and use the actual Wi-Fi IPv4,
+   not the phone's gateway. Check that the tablet can reach the Pi.
+2. Set `PI_LAN_ADDRESS` to that IPv4. Keep
+   `PALMPAY_PUBLIC_ORIGIN=https://rasp5.local:8443` and the certificate
+   with the `rasp5.local` DNS SAN. Run `sh scripts/start-tablet.sh --check`
+   from `demo/palmpay` with the existing service environment. A pass
+   checks the files, ledger and loopback reader; it does not bind the
+   address, load TLS, or prove browser trust. Start the tablet web
+   service with the existing supervisor. Open both `/pad` and `/kiosk`
+   at that HTTPS origin on the tablet. Stop if the browser warns.
+3. If an isolated synthetic setup is available, use one already paid
+   synthetic test order. Note its receipt reference and leave the
+   original kiosk tab open. Do not use a live account or palm.
+4. Cycle only the phone hotspot; leave the Pi and reader on. When both
+   devices rejoin, recheck the Pi's Wi-Fi IPv4. If it changed, update only
+   `PI_LAN_ADDRESS` and any existing IP-based local route. Repeat
+   `--check` and restart only the tablet web service. Keep the `.local`
+   origin, DNS certificate, keys and ledger. Confirm the same trusted
+   `rasp5.local:8443` URL now reaches the Pi's actual Wi-Fi address.
+5. Return to the same kiosk tab and refresh the original order, without
+   pressing **Pay with palm**. The synthetic receipt should have the
+   same reference; the test ledger must show exactly one debit. The
+   kiosk clears settled receipts after 25 seconds. If it cleared or no
+   synthetic setup was available, mark the receipt check unverified.
+   If the test ran, check its original ledger separately; do not create
+   or pay another order to recover the first receipt.
+
+This is an on-site Wi-Fi/TLS check. The existing loopback hot-restart
+test does not cover a real hotspot cycle.
 
 ## What reaches the tablet
 
