@@ -1,3 +1,5 @@
+import ipaddress
+import os
 import math
 import threading
 import time
@@ -8,7 +10,8 @@ from .settings import normalize_origin
 
 
 CREDENTIAL_ROUTES = frozenset({
-    '/api/auth/login', '/api/auth/register', '/api/merchant/session',
+    '/api/auth/login', '/api/auth/register', '/api/merchant/session', '/api/kiosk/session',
+    '/api/pad/session', '/api/pad/capture',
     '/api/merchant/enrollments', '/api/merchant/enrollments/customers',
 })
 
@@ -47,3 +50,26 @@ def trusted_origin(origin: str, scheme: str, host: str, public_origin: str | Non
         return normalize_origin(origin) == expected
     except ValueError:
         return False
+
+
+LAN = tuple(ipaddress.ip_network(network) for network in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
+))
+
+
+def secure_pilot_transport(request, public_origin):
+    """Require TLS, a known HTTPS authority and a private peer, even before login."""
+    try:
+        address = ipaddress.ip_address(request.client.host)
+    except (AttributeError, ValueError):
+        return False
+    return bool(os.getenv("PALMPAY_SECURE_COOKIES") == "1"
+                and any(address in network for network in LAN)
+                and request.url.scheme == "https" and public_origin and public_origin.startswith("https://")
+                and trusted_origin(public_origin, "https", request.headers.get("host", ""), None))
+
+
+def pilot_same_origin(request, public_origin):
+    origin = request.headers.get("origin")
+    return bool(public_origin and request.headers.get("sec-fetch-site", "same-origin") == "same-origin"
+                and (request.method == "GET" and not origin or origin == public_origin))

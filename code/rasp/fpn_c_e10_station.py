@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from fpn_c_e10_shadow import PIPELINE, ShadowFailure, load_pipeline, parse_manifest
 from station_camera_power import CameraPower
+from customer_display import CustomerDisplay, serve as serve_display
 
 GEOMETRY = "fpn-native-gray128-v1"
 MAX_FRAME_AGE = 1.2
@@ -305,6 +306,7 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
 
     class ShadowApp:
         def __init__(self, feed=None, *, create_feed=None, native_size=None):
+            self.customer = CustomerDisplay()
             self.power = CameraPower(create_feed, on_idle=self.pause_camera)
             self.power.feed = feed
             self.managed_camera = create_feed is not None
@@ -352,6 +354,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                     self.power.close(owner)
 
         def pause_camera(self, owner):
+            if owner[0] == "verify":
+                self.customer.reset()
             if owner[0] == "capture":
                 with self.demo.lock:
                     s = self.demo.enrollment_session
@@ -362,6 +366,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
             owner = ("verify", token)
             with self.power.lock:
                 if action == "stop":
+                    if self.power.owner == owner:
+                        self.customer.stop()
                     self.power.close(owner)
                     return {"camera_open": False}
                 with self.demo.lock:
@@ -372,6 +378,8 @@ def station_stack(base, backend, localizer, c_model, root, identity, np, cv, *, 
                 if self.power.owner not in (None, owner):
                     raise VerificationUnavailable("The camera is in use in another tab.")
                 if self.managed_camera:
+                    if self.power.owner != owner:
+                        self.customer.reset()
                     self.use_camera(owner)
                 return {"camera_open": self.camera is not None}
 
@@ -496,6 +504,8 @@ def build_handler(application, enrollment_html):
             if not self.local_request():
                 return self.respond({"message": "This request is only available from this station."}, 403)
             route = urlsplit(self.path).path
+            if route in ("/customer", "/api/fpn/customer"):
+                return serve_display(self, application, max_age=MAX_FRAME_AGE)
             if route in ("/", "/enroll"):
                 return send(self, enrollment_html)
             if route in ("/gate", "/collect", "/library"):
@@ -507,7 +517,7 @@ def build_handler(application, enrollment_html):
                 status = application.status()
                 return self.respond({"backend": PIPELINE, "mode": "scores_only",
                                     "ready": not status["camera_open"] or bool(status.get("camera_ready") and status.get("processing_thread_alive")),
-                                    "camera_open": status["camera_open"],
+                                    "camera_open": status["camera_open"], "pad_preview": True,
                                     "camera_ready": status["camera_ready"],
                                     "acceptance_available": False})
             if route == "/api/demo/users":
@@ -532,7 +542,7 @@ def build_handler(application, enrollment_html):
                 "/api/demo/enroll/start", "/api/demo/enroll/status", "/api/demo/enroll/step",
                 "/api/demo/enroll/commit", "/api/demo/enroll/cancel", "/api/station/enroll-review",
                 "/api/station/enroll-remove", "/api/station/enroll-refill", "/api/station/enroll-stop",
-                "/api/station/enroll-select",
+                "/api/station/enroll-select", "/api/station/pad-preview",
                 "/api/fpn/score", "/api/fpn/verify", "/api/fpn/camera", "/api/station/camera-sleep", "/api/station/enroll-image",
                 "/api/library/list", "/api/library/image", "/api/library/delete", "/api/library/edit",
             }
@@ -553,7 +563,12 @@ def build_handler(application, enrollment_html):
                     threshold = data.get("threshold")
                     if "threshold" in data and (type(threshold) not in (int, float) or not 0 <= threshold <= 1):
                         return self.respond({"message": "Enter a threshold between 0 and 1."}, 400)
-                    return self.respond(application.check_score(verify=True, token=data.get("token"), threshold=threshold))
+                    token = data.get("token")
+                    result = application.check_score(verify=True, token=token, threshold=threshold)
+                    with application.power.lock:
+                        if application.power.owner == ("verify", token):
+                            application.customer.observe(result.get("decision"))
+                    return self.respond(result)
                 flow = application.demo
                 if route.startswith("/api/library/"):
                     root = flow.enrollment_archive_root
@@ -577,6 +592,37 @@ def build_handler(application, enrollment_html):
                     if action not in ("start", "stop", "keepalive"):
                         raise ValueError("Invalid camera command.")
                     return self.respond(application.verify_camera(token, action))
+                if route == "/api/station/pad-preview":
+                    # Do not reuse the unscoped station preview. Bind each
+                    # transient, reduced preview to this exact live session.
+                    from PIL import Image
+                    frame = data.get("frame")
+                    with application.power.lock:
+                        with flow.lock:
+                            current = flow._active_enrollment(token)
+                            if time.monotonic() - current["last_activity"] >= 600:
+                                raise ValueError("Preview expired.")
+                            if frame is None:
+                                if (application.power.owner != ("capture", token)
+                                        or current.get("station_state") != "collecting"):
+                                    raise ValueError("Preview is not owned by this capture.")
+                                jpeg = application.camera.jpeg_frame()
+                                size = (640, 400)
+                            else:
+                                if current.get("station_state") not in {"ready", "partial"}:
+                                    raise ValueError("Not ready for review.")
+                                candidate = next((c for c in current["photo_candidates"]
+                                                  if c.frame_id == frame and type(frame) is int
+                                                  and frame in current["selected_frame_ids"]), None)
+                                if not candidate or not candidate.payload.get("station_review_rgb"):
+                                    raise ValueError("Preview unavailable.")
+                                jpeg = base64.b64decode(candidate.payload["station_review_rgb"])
+                                size = (224, 144)
+                    with Image.open(io.BytesIO(jpeg)) as preview:
+                        preview.thumbnail(size)
+                        out = io.BytesIO()
+                        preview.convert("RGB").save(out, "JPEG", quality=77)
+                    return self.image(out.getvalue(), "image/jpeg")
                 if route == "/api/station/camera-sleep":
                     owner = ("capture", token)
                     with application.power.lock:

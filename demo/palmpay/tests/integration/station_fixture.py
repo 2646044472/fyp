@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ def free_port():
 
 
 @contextmanager
-def real_stack(tmp_path, *, port=None, intent_ttl=5):
+def real_stack(tmp_path, *, port=None, intent_ttl=5, tls=False, tablet_only=False):
     import cv2
     import numpy as np
     from PIL import Image
@@ -31,6 +32,13 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5):
     sys.path.insert(0, str(root.parents[1] / 'code/rasp'))
     import fpn_c_e10_station as station
     from palm_app import debug_ui as camera_contract
+    import demo_flow
+
+    # station_stack installs request-scoped hooks on DemoFlow. Restore these
+    # globals after each test; wrapping an earlier fixture breaks capture #2.
+    original_quality = demo_flow.enrollment_quality_issue
+    original_flow = {name: getattr(demo_flow.DemoFlow, name) for name in
+                     ("enrollment_start", "enrollment_status", "enrollment_step")}
 
     class Scene:
         marker = 240
@@ -90,6 +98,8 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5):
             self.producer.join(timeout=2)
 
     def encode(_model, arrays, *, device):
+        if getattr(scene, "verify_delay", 0) and holder.app.power.owner and holder.app.power.owner[0] == "verify":
+            time.sleep(scene.verify_delay)
         result = np.zeros((len(arrays),512), dtype=np.float32)
         for index, array in enumerate(arrays):
             result[index, 0 if array[0,0] > 128 else 1] = 1
@@ -117,7 +127,7 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5):
             original = station.build_handler(app, station.render_enrollment())
             class Handler(original):
                 def respond(self, value, status=200):
-                    if self.path == '/api/demo/enroll/commit' and status == 200 and holder.drop_commit:
+                    if status == 200 and self.path == '/api/demo/enroll/commit' and holder.drop_commit:
                         holder.drop_commit = False
                         self.close_connection = True
                         self.connection.shutdown(socket.SHUT_RDWR)
@@ -137,20 +147,31 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5):
 
         start_station()
         app_port = port if port is not None else free_port()
-        origin = f'http://127.0.0.1:{app_port}'
+        scheme = 'https' if tls else 'http'
+        origin = f'{scheme}://127.0.0.1:{app_port}'
+        tls_args, verify = [], True
+        if tls:
+            cert, key = tmp_path / 'test-local.crt', tmp_path / 'test-local.key'
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+                            '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1',
+                            '-keyout',str(key),'-out',str(cert)], check=True, capture_output=True)
+            tls_args = ['--ssl-certfile',str(cert),'--ssl-keyfile',str(key)]
+            verify = ssl.create_default_context(cafile=str(cert))
         database = tmp_path / 'wallet.db'
         operator_key = uuid4().hex
         environment = dict(os.environ, PALMPAY_DATABASE_URL='sqlite:///' + database.as_posix(),
             PALMPAY_OPERATOR_KEY=operator_key, PALMPAY_AUTH_PROVIDER='fpn', PALMPAY_DEMO='0',
             PALMPAY_FPN_URL=f'http://127.0.0.1:{station_port}', PALMPAY_FPN_THRESHOLD='0.8',
             PALMPAY_FUNDS_MODE='simulated', PALMPAY_PUBLIC_ORIGIN=origin, PALMPAY_INTENT_TTL=str(intent_ttl))
+        if tls:
+            environment['PALMPAY_SECURE_COOKIES'] = '1'
         subprocess.run([sys.executable,'-m','alembic','upgrade','head'],cwd=root,env=environment,check=True,capture_output=True)
         log = (tmp_path/'backend.log').open('w')
-        backend = subprocess.Popen([sys.executable,'-m','uvicorn','backend.main:app','--host','127.0.0.1','--port',str(app_port)],
+        backend = subprocess.Popen([sys.executable,'-m','uvicorn','backend.tablet:app' if tablet_only else 'backend.main:app','--host','127.0.0.1','--port',str(app_port),*tls_args],
             cwd=root,env=environment,stdout=log,stderr=log)
-        operator = httpx.Client(base_url=origin,timeout=50)
-        wallet = httpx.Client(base_url=origin,timeout=10)
-        direct = httpx.Client(base_url=f'http://127.0.0.1:{station_port}',timeout=10)
+        operator = httpx.Client(trust_env=False, base_url=origin,verify=verify,timeout=50)
+        wallet = httpx.Client(trust_env=False, base_url=origin,verify=verify,timeout=10)
+        direct = httpx.Client(trust_env=False, base_url=f'http://127.0.0.1:{station_port}',timeout=10)
 
         def post(client,path,data=None,expected=200):
             response = client.post(path,json=data,headers={'Origin':origin,'Idempotency-Key':uuid4().hex})
@@ -171,18 +192,20 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5):
                 if backend.poll() is not None:
                     pytest.fail('Backend exited: '+(tmp_path/'backend.log').read_text())
                 try:
-                    if operator.get('/api/ready').status_code == 200:
+                    if ((tablet_only and operator.get('/api/pad/session').status_code == 401)
+                            or (not tablet_only and operator.get('/api/ready').status_code == 200)):
                         break
                 except httpx.HTTPError:
                     pass
                 time.sleep(.1)
             else:
                 pytest.fail('Backend did not become ready')
-            post(operator,'/api/merchant/session',{'key':operator_key})
+            if not tablet_only:
+                post(operator,'/api/merchant/session',{'key':operator_key})
             yield SimpleNamespace(origin=origin, operator_key=operator_key, holder=holder,
                 operator=operator, wallet=wallet, direct=direct, post=post, make_customer=make_customer,
                 start_station=start_station, stop_station=stop_station, runtime=runtime,
-                scene=scene, station=station, database=database)
+                scene=scene, station=station, database=database, verify=verify)
         finally:
             operator.close(); wallet.close(); direct.close()
             backend.terminate()
@@ -192,3 +215,7 @@ def real_stack(tmp_path, *, port=None, intent_ttl=5):
                 backend.kill(); backend.wait(timeout=10)
             log.close()
             stop_station()
+            demo_flow.enrollment_quality_issue = original_quality
+            for name, method in original_flow.items():
+                setattr(demo_flow.DemoFlow, name, method)
+            sys.path.remove(str(root.parents[1] / 'code/rasp'))

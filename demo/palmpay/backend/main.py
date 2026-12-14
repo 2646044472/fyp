@@ -88,6 +88,10 @@ async def pilot_security(request: Request, call_next):
     response.headers['Referrer-Policy'] = 'same-origin'
     response.headers['X-Frame-Options'] = 'SAMEORIGIN'
     response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+    if path in ('/kiosk', '/pad') or path.startswith(('/kiosk/', '/pad/')):
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Referrer-Policy'] = 'same-origin'
     if path.startswith('/api/'):
         response.headers['Cache-Control'] = 'no-store'
     return response
@@ -668,6 +672,9 @@ def simulate(intent_id: str, data: Simulation, mid: str = Depends(merchant)):
     demo_enabled()
     with write() as db:
         intent = owned_intent(db, intent_id, mid)
+        # A dedicated tablet order never permits a mock authorization.
+        require(not db.get(Order, intent.order_id).request_key.startswith(f"{mid}:kiosk:"),
+                409, "Tablet orders require station authorization.")
         if active(intent):
             user = db.scalar(select(User).where(User.email == data.email.strip().lower()))
             palm = db.get(PalmEnrollment, user.id) if user else None
@@ -758,6 +765,10 @@ mount_operations(app, lambda: Session(), configured=lambda: bool(OPERATOR_KEY))
 
 from .pc_enrollment import router as enrollment_router
 app.include_router(enrollment_router)
+from .kiosk import router as kiosk_router
+app.include_router(kiosk_router)
+from .pad import router as pad_router
+app.include_router(pad_router)
 
 dist = Path(__file__).resolve().parents[1] / "dist"
 if dist.is_dir():
@@ -770,7 +781,7 @@ if dist.is_dir():
         file = dist / path
         if file.is_file() and file.resolve().is_relative_to(dist):
             return FileResponse(file)
-        if path == "" or path.split("/")[0] in ("wallet", "merchant"):
+        if path == "" or path.split("/")[0] in ("wallet", "merchant", "kiosk", "pad"):
             return FileResponse(dist / "index.html")
         raise HTTPException(404)
 

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PalmPay · Reader</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    --ink: #103a33; --accent: #a3f3ce; --detail: #c6e1d6;
+    background: var(--ink); color: #fff; margin: 0; padding: 4.5vmin 5.5vmin;
+    font-family: Inter, "DejaVu Sans", Arial, sans-serif; height: 100dvh;
+    display: grid; grid-template-rows: auto 1fr auto; text-align: center;
+    font-synthesis: none; -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  body[data-state=matched] { --ink: #075e48; --accent: #beffdb }
+  body:is([data-state=retry],[data-state=empty],[data-state=offline],[data-state=light]) {
+    --ink: #392d24; --accent: #ffd196; --detail: #f3deca
+  }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
+  header b { font-size: clamp(16px, 5.3vmin, 42px); letter-spacing: -.055em }
+  header span { font-size: clamp(10px, 2.6vmin, 22px); font-weight: 700; letter-spacing: .14em; color: var(--accent) }
+  main { display: grid; place-content: center; justify-items: center; gap: 2.25vmin }
+  .target { width: min(38vmin, 335px); aspect-ratio: 1; display: grid; place-items: center; position: relative }
+  .target::before { content: ""; width: 92%; height: 92%; border-radius: 50%; background: var(--accent); opacity: .085 }
+  svg { width: 100%; height: 100%; fill: none; stroke-width: 3.5; stroke-linejoin: round; stroke-linecap: round;
+        stroke: var(--accent); position: absolute; inset: 0 }
+  #check, #alert, #corners { display: none }
+  body[data-state=matched] :is(#hand,#corners), body:is([data-state=retry],[data-state=offline],[data-state=empty]) #hand { display: none }
+  body[data-state=matched] #check, body:is([data-state=retry],[data-state=empty],[data-state=offline]) #alert,
+  body:is([data-state=place],[data-state=center],[data-state=hold],[data-state=light]) #corners { display: block }
+  h1, p { margin: 0; text-wrap: balance }
+  h1 { font-size: clamp(22px, min(7vw, 10vmin), 82px); letter-spacing: -.05em; line-height: 1.06 }
+  p { color: var(--detail); font-size: clamp(13px, 4.25vmin, 37px); line-height: 1.35; max-width: 47ch }
+  footer { font-size: clamp(10px, 2.7vmin, 21px); color: var(--detail) }
+  @media (prefers-reduced-motion:no-preference) {
+    body[data-state=place] #hand { animation: lift ease-in-out 2s infinite alternate }
+    body[data-state=hold] #corners { animation: pulse 1s ease-in-out infinite alternate }
+    @keyframes lift { to { transform: translateY(-3px) } }
+    @keyframes pulse { to { opacity: .45 } }
+  }
+</style>
+<body data-state="waiting">
+<header><b>palmpay.</b><span>CKLC COFFEE</span></header>
+<main>
+  <div class="target" aria-hidden="true">
+    <svg viewBox="0 0 120 120">
+      <path id="corners" d="M6 30V17Q6 6 17 6H30M90 6H103Q114 6 114 17V30M114 90V103Q114 114 103 114H90M30 114H17Q6 114 6 103V90"/>
+      <path id="hand" d="M42 70V36a6 6 0 0 1 12 0V56V25a6 6 0 0 1 12 0V56V31a6 6 0 0 1 12 0V60V43a6 6 0 0 1 12 0V72C90 88 80 99 64 99H61C50 99 43 94 37 85L24 65C19 56 29 51 35 59L42 70ZM42 70C50 68 58 71 60 80"/>
+      <path id="check" stroke-width="6" d="M31 60L52 81L91 39"/>
+      <path id="alert" stroke-width="6" d="M60 32V66M60 86V87"/>
+    </svg>
+  </div>
+  <div role="status" aria-live="polite" aria-atomic="true"><h1>Connecting…</h1><p>Checking the local reader.</p></div>
+</main>
+<footer>Simulated checkout · No real charge</footer>
+<script>
+const prompts = {
+  capture: ['Register your palm', 'Keep the chosen hand in view. Follow the staff tablet.'],
+  idle: ['Order on the tablet', 'Come back here when you tap “Pay with palm”.'],
+  place: ['Show your palm', 'Face your registered palm toward the reader.'],
+  center: ['Center your palm', 'Keep your whole palm in front of the reader.'],
+  light: ['Adjust the light', 'Avoid glare and shadows on your palm.'],
+  waiting: ['One moment', 'Waiting for a fresh camera view.'],
+  hold: ['Hold still', 'Keep your hand here while the reader checks.'],
+  matched: ['Palm matched', 'You can move your hand. Check the result on the tablet.'],
+  retry: ['Not verified', 'Check the tablet before trying again.'],
+  empty: ['Not verified', 'Ask staff to register your palm at the reader.'],
+  offline: ['Reader unavailable', 'Check the tablet or ask staff for help.']
+}
+let shown = ''
+function display(state) {
+  if (shown === state) return
+  shown = document.body.dataset.state = state
+  document.querySelector('h1').textContent = prompts[state][0]
+  document.querySelector('p').textContent = prompts[state][1]
+}
+async function refresh() {
+  const controller = new AbortController()
+  const limit = setTimeout(() => controller.abort(), 1200)
+  try {
+    const response = await fetch('/api/fpn/customer', {cache:'no-store', redirect:'error', credentials:'omit', signal:controller.signal})
+    if (!response.ok) throw Error()
+    const data = await response.json()
+    display(Object.hasOwn(prompts, data.state) ? data.state : 'offline')
+  } catch { display('offline') }
+  finally {
+    clearTimeout(limit)
+    setTimeout(refresh, shown === 'offline' ? 1300 : 280)
+  }
+}
+refresh()
+</script>
+</body>
+</html>
